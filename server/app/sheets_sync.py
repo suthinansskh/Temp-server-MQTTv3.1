@@ -26,12 +26,32 @@ class SheetsSyncWorker:
 
     def start(self) -> None:
         if not self.enabled:
+            logger.warning(
+                "Google Sheets sync DISABLED: IOT_GAS_URL is empty. "
+                "Telemetry will be queued in sheets_sync_queue but NOT sent. "
+                "Set IOT_GAS_URL (and IOT_GAS_API_KEY) in .env to enable."
+            )
             return
+        if not settings.GAS_API_KEY:
+            logger.warning(
+                "IOT_GAS_API_KEY is empty - GAS will reject ingest with 401 (fail-closed). "
+                "Set IOT_GAS_API_KEY to the same value used in GAS setupScriptProperties()."
+            )
         if self._thread and self._thread.is_alive():
             return
         self._stop.clear()
         self._thread = threading.Thread(target=self._run, name="sheets-sync", daemon=True)
         self._thread.start()
+        try:
+            pending = database.pending_sheets_count()
+        except Exception:  # pragma: no cover - defensive
+            pending = -1
+        logger.info(
+            "Sheets sync worker started (interval=%ds, batch=%d, pending=%d)",
+            settings.SHEETS_SYNC_INTERVAL_SECONDS,
+            settings.SHEETS_SYNC_BATCH_SIZE,
+            pending,
+        )
 
     def stop(self) -> None:
         self._stop.set()

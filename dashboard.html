@@ -1,545 +1,2089 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="th">
 <head>
-  <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Sisaket Hospital - Cold Chain Dashboard</title>
-  <script src="https://unpkg.com/mqtt/dist/mqtt.min.js"></script>
-  <link rel="stylesheet" href="tailwind.css">
-  <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;600;700&display=swap" rel="stylesheet">
-  <style>
-    body { font-family: 'Outfit', sans-serif; background: #0f172a; color: #f8fafc; overflow-x: hidden; }
-    .glass { background: rgba(30,41,59,0.7); backdrop-filter: blur(12px); border: 1px solid rgba(255,255,255,0.08); }
-    .status-ok { background: #22c55e; box-shadow: 0 0 12px #22c55e66; }
-    .status-warn { background: #eab308; box-shadow: 0 0 12px #eab30866; }
-    .status-crit { background: #ef4444; box-shadow: 0 0 12px #ef444466; }
-    .status-stale { background: #64748b; box-shadow: 0 0 12px #64748b44; }
-    @keyframes slideIn { from { opacity:0; transform:translateY(16px) scale(.96); } to { opacity:1; transform:translateY(0) scale(1); } }
-    .card-enter { animation: slideIn .3s ease-out; }
-    @keyframes pulse { 0%,100%{opacity:1} 50%{opacity:.5} }
-    .animate-pulse-slow { animation: pulse 3s cubic-bezier(.4,0,.6,1) infinite; }
-    @keyframes ringPulse { 0%{box-shadow:0 0 0 0 rgba(239,68,68,.6)} 70%{box-shadow:0 0 0 10px rgba(239,68,68,0)} 100%{box-shadow:0 0 0 0 rgba(239,68,68,0)} }
-    .ring-alert { animation: ringPulse 1.5s ease-out infinite; }
-    ::-webkit-scrollbar { width: 6px; }
-    ::-webkit-scrollbar-track { background: #0f172a; }
-    ::-webkit-scrollbar-thumb { background: #334155; border-radius: 3px; }
-  </style>
-</head>
-<body class="p-3 md:p-8">
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>Sisaket Cold Chain — ระบบเฝ้าระวังอุณหภูมิตู้ยาและวัคซีน</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%230e7490'/%3E%3Cpath d='M27 13a5 5 0 0 1 10 0v22.6a11 11 0 1 1-10 0V13Z' fill='none' stroke='%23cffafe' stroke-width='3.5'/%3E%3Ccircle cx='32' cy='44' r='6.5' fill='%23cffafe'/%3E%3Crect x='30.5' y='24' width='3' height='16' rx='1.5' fill='%23cffafe'/%3E%3C/svg%3E" />
 
-<!-- Startup Overlay -->
-<div id="startup-overlay" class="fixed inset-0 bg-slate-900/95 z-50 flex items-center justify-center backdrop-blur-md">
-  <div class="glass p-10 rounded-3xl text-center max-w-md border-t-4 border-cyan-500 shadow-2xl">
-    <div class="text-6xl mb-4">&#127973;</div>
-    <h2 class="text-3xl font-bold mb-2 text-transparent bg-clip-text bg-gradient-to-r from-cyan-400 to-blue-500">Cold Chain Monitor</h2>
-    <p class="text-slate-400 text-sm mb-6 leading-relaxed">Drug &amp; Vaccine Temperature Monitoring<br>ระบบเฝ้าระวังอุณหภูมิตู้ยา / วัคซีน</p>
-    <div class="glass p-4 rounded-xl mb-6 text-left text-xs space-y-2">
-      <div class="flex justify-between"><span class="text-slate-500">Broker</span><span class="text-cyan-400 font-mono text-[10px]" id="cfg-broker">HiveMQ Cloud</span></div>
-      <div class="flex justify-between"><span class="text-slate-500">Topic</span><span class="text-cyan-400 font-mono">factory/#</span></div>
-      <div class="flex justify-between"><span class="text-slate-500">Protocol</span><span class="text-cyan-400">WSS (TLS)</span></div>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Sarabun:wght@300;400;500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+
+<script src="https://cdn.tailwindcss.com"></script>
+<script>
+  // Applied before first paint so a dark-mode reload never flashes white.
+  (function () {
+    var pref = localStorage.getItem('themePref');
+    if (!['auto', 'light', 'dark'].includes(pref)) pref = 'auto';
+    var dark = pref === 'dark' || (pref === 'auto' && matchMedia('(prefers-color-scheme: dark)').matches);
+    document.documentElement.classList.toggle('dark', dark);
+  })();
+
+  tailwind.config = {
+    darkMode: 'class',
+    theme: {
+      extend: {
+        fontFamily: {
+          sans: ['Sarabun', 'ui-sans-serif', 'system-ui', 'sans-serif'],
+          mono: ['ui-monospace', 'SFMono-Regular', 'Menlo', 'Consolas', 'monospace'],
+        },
+        colors: {
+          brand: {
+            50: '#ecfeff', 100: '#cffafe', 200: '#a5f3fc', 300: '#67e8f9',
+            400: '#22d3ee', 500: '#06b6d4', 600: '#0891b2', 700: '#0e7490',
+            800: '#155e75', 900: '#164e63',
+          },
+        },
+      },
+    },
+  };
+</script>
+
+<script src="https://unpkg.com/mqtt@5.3.4/dist/mqtt.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+
+<style type="text/tailwindcss">
+  @layer components {
+    .card       { @apply bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm; }
+    .modal      { @apply fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-[70] hidden items-center justify-center p-4; }
+    .modal-panel{ @apply bg-white dark:bg-slate-900 rounded-3xl w-full shadow-2xl overflow-hidden flex flex-col max-h-[92vh]; }
+    .modal-head { @apply p-5 border-b border-slate-100 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/60 flex items-center gap-3 shrink-0; }
+    .modal-foot { @apply p-4 border-t border-slate-100 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/60 shrink-0; }
+    .modal-icon { @apply w-8 h-8 rounded-full flex items-center justify-center shrink-0; }
+    .lbl        { @apply block text-xs font-bold text-slate-500 dark:text-slate-400 mb-1; }
+    .field      { @apply w-full bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl px-4 py-2.5 text-sm text-slate-700 dark:text-slate-100 outline-none focus:border-brand-400 transition-colors; }
+    .btn-primary{ @apply bg-brand-600 hover:bg-brand-700 text-white font-medium py-2.5 px-5 rounded-xl transition-all shadow-sm flex items-center justify-center gap-2; }
+    .btn-ghost  { @apply bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-200 font-medium py-2.5 px-5 rounded-xl border border-slate-200 dark:border-slate-700 shadow-sm transition-all flex items-center justify-center gap-2; }
+    .side-btn   { @apply w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 hover:text-brand-600 dark:hover:text-brand-300 font-medium transition-all text-left; }
+    .side-on    { @apply bg-brand-50 dark:bg-brand-900/30 text-brand-700 dark:text-brand-200 border border-brand-100 dark:border-brand-800 shadow-sm; }
+    .chip       { @apply px-4 py-1.5 rounded-xl text-xs font-bold border transition-colors bg-slate-50 dark:bg-slate-800 text-slate-500 dark:text-slate-400 border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-700; }
+    .chip-on    { @apply bg-brand-50 dark:bg-brand-900/40 text-brand-700 dark:text-brand-200 border-brand-200 dark:border-brand-700 shadow-sm; }
+    .icon-btn   { @apply w-7 h-7 rounded-full bg-slate-50 dark:bg-slate-800 text-slate-400 dark:text-slate-500 flex items-center justify-center transition-colors shadow-sm border border-slate-100 dark:border-slate-700; }
+    .stat-label { @apply text-[10px] text-slate-500 dark:text-slate-400 font-bold uppercase tracking-wider mb-1; }
+    .stat-value { @apply text-2xl font-bold tabular-nums leading-none; }
+  }
+</style>
+
+<style>
+  body { font-family: 'Sarabun', sans-serif; }
+
+  ::-webkit-scrollbar { width: 6px; height: 6px; }
+  ::-webkit-scrollbar-track { background: transparent; }
+  ::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 4px; }
+  ::-webkit-scrollbar-thumb:hover { background: #94a3b8; }
+  .dark ::-webkit-scrollbar-thumb { background: #334155; }
+  .dark ::-webkit-scrollbar-thumb:hover { background: #475569; }
+
+  @keyframes slideIn { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: translateY(0); } }
+  .card-enter { animation: slideIn .3s ease-out forwards; }
+
+  @keyframes ringPulse {
+    0%   { box-shadow: 0 0 0 0 rgba(239, 68, 68, .5); }
+    70%  { box-shadow: 0 0 0 10px rgba(239, 68, 68, 0); }
+    100% { box-shadow: 0 0 0 0 rgba(239, 68, 68, 0); }
+  }
+  .ring-alert { animation: ringPulse 1.5s infinite; border-color: #ef4444 !important; }
+
+  @keyframes toastSlide { from { transform: translateX(110%); opacity: 0; } to { transform: translateX(0); opacity: 1; } }
+  .toast-enter { animation: toastSlide .3s cubic-bezier(.16, 1, .3, 1) forwards; }
+
+  #print-container { display: none; }
+  #print-container.open { display: flex; }
+
+  @media print {
+    @page { size: A4; margin: 1.4cm; }
+    html { background: #fff !important; }
+    body { -webkit-print-color-adjust: exact; print-color-adjust: exact; background: #fff !important; overflow: visible !important; height: auto !important; display: block !important; }
+    #startup-overlay, #sidebar, #sidebar-overlay, nav, main, .modal, #toast-container { display: none !important; }
+    #print-container { display: block !important; position: static !important; height: auto !important; overflow: visible !important; background: #fff !important; padding: 0; margin: 0; width: 100%; z-index: auto !important; }
+    .no-print { display: none !important; }
+    .page-break { page-break-inside: avoid; }
+    canvas { max-width: 100% !important; height: auto !important; }
+  }
+</style>
+</head>
+<body class="font-sans text-slate-700 dark:text-slate-200 bg-slate-50 dark:bg-slate-950 overflow-hidden flex h-screen w-full relative">
+
+<!-- Startup overlay: also unlocks the audio context on a real user gesture -->
+<div id="startup-overlay" class="fixed inset-0 bg-slate-800/40 dark:bg-slate-950/70 z-[60] flex items-center justify-center p-4 backdrop-blur-sm">
+  <div class="bg-white dark:bg-slate-900 p-8 md:p-10 rounded-3xl text-center max-w-lg w-full border-t-4 border-brand-600 shadow-2xl">
+    <div class="w-20 h-20 bg-brand-50 dark:bg-brand-900/40 rounded-full flex items-center justify-center mx-auto mb-6 shadow-inner border border-brand-100 dark:border-brand-800">
+      <i class="fa-solid fa-temperature-half text-3xl text-brand-600 dark:text-brand-300"></i>
     </div>
-    <button onclick="startMonitoring()" class="w-full bg-gradient-to-r from-cyan-500 to-blue-600 hover:from-cyan-400 hover:to-blue-500 text-white font-bold py-4 px-8 rounded-full transition-all hover:scale-105 hover:shadow-[0_0_25px_rgba(6,182,212,0.5)]">
-      START MONITORING
+    <h2 class="text-2xl md:text-3xl font-bold mb-2 text-slate-800 dark:text-slate-100">ระบบเฝ้าระวังอุณหภูมิตู้ยา / วัคซีน</h2>
+    <p class="text-slate-500 dark:text-slate-400 text-sm mb-2">Sisaket Hospital &bull; Drug &amp; Vaccine Cold Chain Monitoring</p>
+    <p class="text-slate-400 dark:text-slate-500 text-xs mb-8 font-mono" id="overlay-broker">ESP8266 &rarr; HiveMQ &rarr; Google Sheets</p>
+    <div class="flex flex-col sm:flex-row gap-3">
+      <button onclick="startFromOverlay('live')" class="btn-primary flex-1 py-3.5"><i class="fa-solid fa-tower-broadcast"></i> เริ่มเฝ้าระวัง</button>
+      <button onclick="startFromOverlay('config')" class="btn-ghost flex-1 py-3.5"><i class="fa-solid fa-network-wired text-brand-600"></i> ตั้งค่าระบบ</button>
+      <button onclick="startFromOverlay('demo')" class="btn-ghost flex-1 py-3.5"><i class="fa-solid fa-flask text-brand-600"></i> โหมดทดสอบ</button>
+    </div>
+  </div>
+</div>
+
+<!-- Sidebar -->
+<aside id="sidebar" class="bg-white dark:bg-slate-900 w-64 border-r border-brand-100 dark:border-slate-800 shadow-sm flex flex-col transition-transform duration-300 absolute z-50 h-full md:relative md:translate-x-0 -translate-x-full shrink-0">
+  <div class="h-16 flex items-center px-5 border-b border-brand-50 dark:border-slate-800 shrink-0">
+    <div class="flex items-center gap-3">
+      <div class="w-8 h-8 rounded-full bg-brand-50 dark:bg-brand-900/40 border border-brand-100 dark:border-brand-800 flex items-center justify-center text-brand-600 dark:text-brand-300 shadow-sm">
+        <i class="fa-solid fa-temperature-half text-sm"></i>
+      </div>
+      <div>
+        <h1 class="text-sm font-bold text-slate-800 dark:text-slate-100 leading-tight">Sisaket Cold Chain</h1>
+        <p class="text-brand-600 dark:text-brand-400 text-[9px] font-semibold tracking-wide uppercase">Drug &amp; Vaccine</p>
+      </div>
+    </div>
+    <button onclick="toggleSidebar()" class="md:hidden ml-auto text-slate-400 hover:text-slate-600 w-8 h-8 flex items-center justify-center rounded-lg bg-slate-50 dark:bg-slate-800">
+      <i class="fa-solid fa-xmark text-lg"></i>
     </button>
   </div>
+
+  <div class="flex-1 overflow-y-auto py-4 px-3 space-y-1">
+    <div class="text-[10px] font-semibold text-slate-400 uppercase tracking-wider mb-2 px-3 mt-2">เมนูหลัก (Main)</div>
+
+    <button data-nav="all" onclick="setStatusFilter('all')" class="side-btn side-on">
+      <i class="fa-solid fa-chart-pie w-5 text-center text-brand-600 dark:text-brand-300"></i>
+      <span class="text-sm">แดชบอร์ด (Dashboard)</span>
+    </button>
+
+    <button data-nav="down" onclick="setStatusFilter('down')" class="side-btn">
+      <i class="fa-solid fa-plug-circle-xmark w-5 text-center text-slate-400"></i>
+      <span class="text-sm">ขาดการติดต่อ</span>
+      <span id="sidebar-offline-badge" class="ml-auto bg-slate-400 text-white text-[10px] font-bold px-1.5 py-0.5 rounded-md hidden">0</span>
+    </button>
+
+    <button data-nav="alert" onclick="setStatusFilter('alert')" class="side-btn">
+      <i class="fa-solid fa-bell w-5 text-center text-slate-400"></i>
+      <span class="text-sm">การแจ้งเตือน</span>
+      <span id="sidebar-alert-badge" class="ml-auto bg-red-500 text-white text-[10px] font-bold px-1.5 py-0.5 rounded-md hidden">0</span>
+    </button>
+
+    <div class="text-[10px] font-semibold text-slate-400 uppercase tracking-wider mb-2 px-3 mt-6">เครื่องมือ (Tools)</div>
+
+    <button onclick="openReportModal()" class="side-btn">
+      <i class="fa-solid fa-calendar-days w-5 text-center text-slate-400"></i>
+      <span class="text-sm">รายงานรายเดือน</span>
+    </button>
+
+    <button onclick="openDevicesModal()" class="side-btn">
+      <i class="fa-solid fa-toggle-on w-5 text-center text-slate-400"></i>
+      <span class="text-sm">เปิด/ปิดใช้งานอุปกรณ์</span>
+      <span id="sidebar-disabled-badge" class="ml-auto bg-slate-400 text-white text-[10px] font-bold px-1.5 py-0.5 rounded-md hidden">0</span>
+    </button>
+
+    <button onclick="exportCSV()" class="side-btn">
+      <i class="fa-solid fa-file-csv w-5 text-center text-slate-400"></i>
+      <span class="text-sm">ส่งออกข้อมูล (Export)</span>
+    </button>
+
+    <button onclick="openSettingsModal()" class="side-btn">
+      <i class="fa-solid fa-network-wired w-5 text-center text-slate-400"></i>
+      <span class="text-sm">ตั้งค่าระบบ (Config)</span>
+    </button>
+
+    <button onclick="cycleTheme()" class="side-btn">
+      <i id="theme-icon" class="fa-solid fa-circle-half-stroke w-5 text-center text-slate-400"></i>
+      <span class="text-sm">ธีม: <span id="theme-label">อัตโนมัติ</span></span>
+    </button>
+  </div>
+
+  <div class="p-4 border-t border-brand-50 dark:border-slate-800 shrink-0">
+    <div class="bg-slate-50 dark:bg-slate-800 rounded-xl p-3 border border-slate-100 dark:border-slate-700 flex items-center gap-3">
+      <div class="w-8 h-8 rounded-full bg-brand-100 dark:bg-brand-900/50 flex items-center justify-center text-brand-600 dark:text-brand-300 shrink-0">
+        <i class="fa-solid fa-microchip text-sm"></i>
+      </div>
+      <div class="overflow-hidden">
+        <p class="text-xs font-bold text-slate-700 dark:text-slate-200 truncate">Base topic</p>
+        <p class="text-[9px] text-brand-600 dark:text-brand-400 font-mono truncate" id="side-base">factory/+/temp/+</p>
+      </div>
+    </div>
+  </div>
+</aside>
+
+<!-- Main column -->
+<div class="flex-1 flex flex-col min-w-0 h-screen overflow-hidden relative">
+  <div id="sidebar-overlay" onclick="toggleSidebar()" class="fixed inset-0 bg-slate-900/20 z-40 hidden md:hidden backdrop-blur-sm transition-opacity opacity-0"></div>
+
+  <nav class="bg-white/90 dark:bg-slate-900/90 backdrop-blur-md sticky top-0 z-30 border-b border-brand-100 dark:border-slate-800 shadow-sm shrink-0">
+    <div class="px-4 sm:px-6 lg:px-8">
+      <div class="flex items-center justify-between h-16">
+        <div class="flex items-center gap-3">
+          <button onclick="toggleSidebar()" class="md:hidden w-8 h-8 flex items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800">
+            <i class="fa-solid fa-bars"></i>
+          </button>
+          <h2 class="text-lg font-bold text-slate-800 dark:text-slate-100 hidden md:block">ภาพรวมระบบเฝ้าระวังอุณหภูมิ</h2>
+          <h2 class="text-base font-bold text-slate-800 dark:text-slate-100 md:hidden">ภาพรวมระบบ</h2>
+        </div>
+
+        <div class="flex items-center gap-4 md:gap-6">
+          <div class="bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 py-1.5 rounded-full flex items-center gap-2 shadow-sm">
+            <div class="w-2 h-2 rounded-full bg-slate-400" id="mqtt-dot"></div>
+            <span id="mqtt-status" class="text-[10px] font-bold text-slate-500 uppercase tracking-wide">Disconnected</span>
+          </div>
+
+          <div class="h-6 w-px bg-slate-200 dark:bg-slate-700 hidden sm:block"></div>
+
+          <button onclick="toggleAudio()" id="btn-audio" class="text-slate-400 hover:text-brand-600 transition-colors" title="เปิด/ปิดเสียงแจ้งเตือน">
+            <i class="fa-solid fa-volume-xmark text-lg"></i>
+          </button>
+
+          <div class="text-right hidden sm:block">
+            <div id="clock" class="text-sm font-bold font-mono text-slate-700 dark:text-slate-200 tabular-nums leading-none">--:--:--</div>
+            <div id="date-display" class="text-[9px] text-slate-500 font-semibold uppercase mt-0.5">--/--/----</div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </nav>
+
+  <main class="flex-1 overflow-y-auto overflow-x-hidden w-full px-4 sm:px-6 lg:px-8 py-6 pb-20">
+    <div class="max-w-7xl mx-auto w-full">
+
+      <!-- Status tiles -->
+      <div class="grid grid-cols-2 lg:grid-cols-5 gap-4 mb-4">
+        <div class="card p-4 flex justify-between items-center relative overflow-hidden">
+          <div class="absolute top-0 left-0 w-1 h-full bg-slate-400"></div>
+          <div class="pl-2"><div class="stat-label">อุปกรณ์ทั้งหมด</div><div id="stat-total" class="stat-value text-slate-700 dark:text-slate-200">0</div>
+            <div id="stat-disabled-note" class="text-[10px] text-slate-400 mt-1 hidden"></div></div>
+          <div class="w-10 h-10 rounded-full bg-slate-50 dark:bg-slate-800 flex items-center justify-center text-slate-400"><i class="fa-solid fa-server"></i></div>
+        </div>
+        <div class="card p-4 flex justify-between items-center relative overflow-hidden">
+          <div class="absolute top-0 left-0 w-1 h-full bg-emerald-500"></div>
+          <div class="pl-2"><div class="stat-label">ปกติ (Normal)</div><div id="stat-ok" class="stat-value text-emerald-600 dark:text-emerald-400">0</div></div>
+          <div class="w-10 h-10 rounded-full bg-emerald-50 dark:bg-emerald-900/30 flex items-center justify-center text-emerald-500"><i class="fa-solid fa-circle-check"></i></div>
+        </div>
+        <div class="card p-4 flex justify-between items-center relative overflow-hidden">
+          <div class="absolute top-0 left-0 w-1 h-full bg-amber-500"></div>
+          <div class="pl-2"><div class="stat-label">เฝ้าระวัง (Warn)</div><div id="stat-warn" class="stat-value text-amber-500">0</div></div>
+          <div class="w-10 h-10 rounded-full bg-amber-50 dark:bg-amber-900/30 flex items-center justify-center text-amber-500"><i class="fa-solid fa-triangle-exclamation"></i></div>
+        </div>
+        <div class="card p-4 flex justify-between items-center relative overflow-hidden" id="stat-crit-box">
+          <div class="absolute top-0 left-0 w-1 h-full bg-red-500"></div>
+          <div class="pl-2"><div class="stat-label">หลุดเกณฑ์ (Crit)</div><div id="stat-crit" class="stat-value text-red-600 dark:text-red-400">0</div></div>
+          <div class="w-10 h-10 rounded-full bg-red-50 dark:bg-red-900/30 flex items-center justify-center text-red-500"><i class="fa-solid fa-tower-broadcast"></i></div>
+        </div>
+        <div class="card p-4 flex justify-between items-center relative overflow-hidden">
+          <div class="absolute top-0 left-0 w-1 h-full bg-slate-300"></div>
+          <div class="pl-2"><div class="stat-label">ขาดการติดต่อ</div><div id="stat-stale" class="stat-value text-slate-400">0</div></div>
+          <div class="w-10 h-10 rounded-full bg-slate-50 dark:bg-slate-800 flex items-center justify-center text-slate-400"><i class="fa-solid fa-plug-circle-xmark"></i></div>
+        </div>
+      </div>
+
+      <!-- Summary -->
+      <div class="grid grid-cols-1 sm:grid-cols-3 gap-4 mb-6">
+        <div class="card p-4">
+          <div class="stat-label"><i class="fa-solid fa-temperature-half text-orange-500 mr-1"></i>อุณหภูมิเฉลี่ย (Avg temp)</div>
+          <div class="flex items-baseline gap-1"><span id="sTemp" class="stat-value text-slate-700 dark:text-slate-100">--</span><span class="text-sm font-semibold text-slate-400">°C</span></div>
+          <div class="text-[10px] text-slate-400 mt-1">เฉพาะอุปกรณ์ที่ออนไลน์</div>
+        </div>
+        <div class="card p-4">
+          <div class="stat-label"><i class="fa-solid fa-arrows-up-down text-brand-600 mr-1"></i>ช่วงอุณหภูมิ (Range)</div>
+          <div class="flex items-baseline gap-1"><span id="sMinMax" class="stat-value text-slate-700 dark:text-slate-100">--</span></div>
+          <div class="text-[10px] text-slate-400 mt-1">ต่ำสุด / สูงสุด ขณะนี้</div>
+        </div>
+        <div class="card p-4">
+          <div class="stat-label"><i class="fa-solid fa-triangle-exclamation text-red-500 mr-1"></i>อุปกรณ์นอกเกณฑ์ (Out of range)</div>
+          <div class="flex items-baseline gap-1"><span id="sBreach" class="stat-value text-slate-700 dark:text-slate-100">0</span><span class="text-sm font-semibold text-slate-400">เครื่อง</span></div>
+          <div class="text-[10px] text-slate-400 mt-1 truncate" id="sBreachWho">ทุกเครื่องอยู่ในเกณฑ์</div>
+        </div>
+      </div>
+
+      <!-- Filters -->
+      <div class="card p-3 mb-6 flex flex-col lg:flex-row gap-3 items-stretch lg:items-center">
+        <div id="filter-bar" class="flex flex-wrap gap-2 flex-1 w-full"></div>
+        <div class="flex gap-2 shrink-0">
+          <div class="relative flex-1 lg:w-56">
+            <i class="fa-solid fa-magnifying-glass absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 text-xs"></i>
+            <input type="text" id="qSearch" placeholder="ค้นหาอุปกรณ์/โซน..." class="field pl-9 py-2" />
+          </div>
+          <select id="qSort" class="field py-2 w-auto cursor-pointer" aria-label="เรียงลำดับ">
+            <option value="name">ชื่อ (A-Z)</option>
+            <option value="temp-desc">อุณหภูมิ (มาก - น้อย)</option>
+            <option value="temp-asc">อุณหภูมิ (น้อย - มาก)</option>
+            <option value="status">สถานะ (แจ้งเตือนก่อน)</option>
+            <option value="recent">อัปเดตล่าสุด</option>
+          </select>
+        </div>
+      </div>
+
+      <div class="flex items-center justify-between mb-3 px-1">
+        <h3 class="text-sm font-bold text-slate-700 dark:text-slate-200">อุปกรณ์ (Devices)</h3>
+        <span id="deviceHint" class="text-xs text-slate-400">กำลังรอข้อมูลจาก MQTT</span>
+      </div>
+
+      <div id="device-grid" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4"></div>
+
+      <footer class="mt-12 text-center text-xs text-slate-400 py-6 border-t border-slate-200 dark:border-slate-800">
+        <p>Sisaket Hospital IoT &bull; ESP8266 &rarr; HiveMQ &rarr; Google Sheets &bull; <span id="foot-topic" class="font-mono">factory/+/temp/+</span></p>
+      </footer>
+    </div>
+  </main>
 </div>
 
-<div class="max-w-7xl mx-auto">
-  <!-- Header -->
-  <div class="flex flex-col md:flex-row justify-between items-start md:items-center mb-6 gap-4">
-    <div>
-      <h1 class="text-2xl md:text-3xl font-bold bg-gradient-to-r from-cyan-400 to-blue-500 bg-clip-text text-transparent">Sisaket Hospital</h1>
-      <p class="text-slate-400 text-sm tracking-widest uppercase mt-1">Drug &amp; Vaccine Cold Chain Monitoring</p>
-    </div>
-    <div class="glass px-4 md:px-6 py-3 rounded-2xl flex items-center gap-4 md:gap-6 flex-wrap">
-      <div class="flex items-center gap-2">
-        <div class="w-2 h-2 rounded-full bg-slate-600" id="mqtt-dot"></div>
-        <span id="mqtt-status" class="text-xs font-semibold text-slate-500 uppercase">Disconnected</span>
+<!-- Device detail / chart modal -->
+<div id="chart-modal" class="modal">
+  <div class="modal-panel max-w-4xl">
+    <div class="modal-head justify-between">
+      <div class="min-w-0">
+        <h3 class="text-lg font-bold text-slate-800 dark:text-slate-100 truncate" id="chart-title">ประวัติอุณหภูมิ</h3>
+        <p class="text-xs text-slate-500 dark:text-slate-400 truncate" id="chart-subtitle">กำลังโหลดข้อมูล...</p>
       </div>
-      <div class="h-6 w-px bg-slate-700"></div>
-      <div class="text-right">
-        <div id="clock" class="text-lg font-semibold tabular-nums">--:--</div>
-        <div class="text-[10px] text-slate-500 uppercase tracking-tighter">Local Time</div>
+      <button onclick="closeChartModal()" class="w-8 h-8 rounded-full bg-slate-200 dark:bg-slate-700 hover:bg-slate-300 dark:hover:bg-slate-600 text-slate-600 dark:text-slate-200 flex items-center justify-center transition-colors shrink-0">
+        <i class="fa-solid fa-xmark"></i>
+      </button>
+    </div>
+
+    <div class="p-5 overflow-y-auto space-y-5">
+      <div class="grid grid-cols-3 gap-4">
+        <div class="card p-4">
+          <div class="stat-label"><i class="fa-solid fa-temperature-half text-orange-500 mr-1"></i>อุณหภูมิปัจจุบัน</div>
+          <div class="flex items-baseline gap-1"><span id="dTemp" class="stat-value text-slate-700 dark:text-slate-100">--</span><span class="text-sm font-semibold text-slate-400">°C</span></div>
+        </div>
+        <div class="card p-4">
+          <div class="stat-label"><i class="fa-solid fa-arrows-left-right-to-line text-brand-600 mr-1"></i>เกณฑ์ที่ตั้งไว้</div>
+          <div class="flex items-baseline gap-1"><span id="dLimit" class="stat-value text-slate-700 dark:text-slate-100">--</span><span class="text-sm font-semibold text-slate-400">°C</span></div>
+        </div>
+        <div class="card p-4">
+          <div class="stat-label"><i class="fa-solid fa-clock-rotate-left text-slate-400 mr-1"></i>ช่วงที่แสดง</div>
+          <div class="flex items-baseline gap-1"><span id="dSpan" class="stat-value text-slate-700 dark:text-slate-100">--</span></div>
+        </div>
+      </div>
+
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <div class="flex gap-2" id="range-chips">
+          <button type="button" class="chip chip-on" data-range="live">เรียลไทม์ (Live)</button>
+          <button type="button" class="chip" data-range="daily">รายวัน (Daily)</button>
+          <button type="button" class="chip" data-range="monthly">รายเดือน (Monthly)</button>
+        </div>
+        <span id="chartHint" class="text-[11px] text-slate-400"></span>
+      </div>
+
+      <div>
+        <h4 id="chartTTitle" class="text-xs font-bold text-slate-500 dark:text-slate-400 mb-2">อุณหภูมิ (°C)</h4>
+        <div class="h-56 md:h-72 relative"><canvas id="chartT"></canvas></div>
+      </div>
+
+      <details class="card p-0 overflow-hidden">
+        <summary class="cursor-pointer select-none px-4 py-3 text-xs font-bold text-slate-600 dark:text-slate-300">ตารางข้อมูล (Data table)</summary>
+        <div class="max-h-56 overflow-y-auto border-t border-slate-100 dark:border-slate-800">
+          <table class="w-full text-xs">
+            <thead class="bg-slate-50 dark:bg-slate-800 sticky top-0">
+              <tr class="text-slate-500 dark:text-slate-400">
+                <th class="text-left font-bold px-4 py-2" id="thTime">เวลา</th>
+                <th class="text-right font-bold px-4 py-2" id="thTemp">อุณหภูมิ (°C)</th>
+                <th class="text-right font-bold px-4 py-2 hidden" id="thMin">ต่ำสุด</th>
+                <th class="text-right font-bold px-4 py-2 hidden" id="thMax">สูงสุด</th>
+              </tr>
+            </thead>
+            <tbody id="tableBody" class="tabular-nums"></tbody>
+          </table>
+        </div>
+      </details>
+
+      <div class="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+        <div class="card p-3"><div class="text-slate-400 text-[10px] font-bold uppercase mb-1">IP address</div><div id="dIp" class="font-mono text-slate-700 dark:text-slate-200 truncate">--</div></div>
+        <div class="card p-3"><div class="text-slate-400 text-[10px] font-bold uppercase mb-1">RSSI</div><div id="dRssi" class="text-slate-700 dark:text-slate-200">--</div></div>
+        <div class="card p-3"><div class="text-slate-400 text-[10px] font-bold uppercase mb-1">Firmware</div><div id="dFw" class="font-mono text-slate-700 dark:text-slate-200 truncate">--</div></div>
+        <div class="card p-3"><div class="text-slate-400 text-[10px] font-bold uppercase mb-1">อัปเดตล่าสุด</div><div id="dLast" class="text-slate-700 dark:text-slate-200">--</div></div>
       </div>
     </div>
-  </div>
 
-  <!-- Stats -->
-  <div class="grid grid-cols-2 lg:grid-cols-5 gap-3 md:gap-4 mb-8">
-    <div class="glass p-4 rounded-3xl flex justify-between items-center border-l-4 border-cyan-500">
-      <div><div class="text-[10px] text-slate-500 font-bold uppercase">Total</div><div id="stat-total" class="text-2xl font-bold">0</div></div>
-      <div class="bg-cyan-500/10 p-2 rounded-xl text-cyan-400">&#128225;</div>
-    </div>
-    <div class="glass p-4 rounded-3xl flex justify-between items-center border-l-4 border-green-500">
-      <div><div class="text-[10px] text-slate-500 font-bold uppercase">Normal</div><div id="stat-ok" class="text-2xl font-bold text-green-400 tabular-nums">0</div></div>
-      <div class="bg-green-500/10 p-2 rounded-xl text-green-400">&#9989;</div>
-    </div>
-    <div class="glass p-4 rounded-3xl flex justify-between items-center border-l-4 border-yellow-500">
-      <div><div class="text-[10px] text-slate-500 font-bold uppercase">Warning</div><div id="stat-warn" class="text-2xl font-bold text-yellow-500 tabular-nums">0</div></div>
-      <div class="bg-yellow-500/10 p-2 rounded-xl text-yellow-500">&#9888;&#65039;</div>
-    </div>
-    <div class="glass p-4 rounded-3xl flex justify-between items-center border-l-4 border-red-500" id="stat-crit-box">
-      <div><div class="text-[10px] text-slate-500 font-bold uppercase">Critical</div><div id="stat-crit" class="text-2xl font-bold text-red-500 tabular-nums">0</div></div>
-      <div class="bg-red-500/10 p-2 rounded-xl text-red-500">&#128680;</div>
-    </div>
-    <div class="glass p-4 rounded-3xl flex justify-between items-center border-l-4 border-slate-500">
-      <div><div class="text-[10px] text-slate-500 font-bold uppercase">Stale</div><div id="stat-stale" class="text-2xl font-bold text-slate-400 tabular-nums">0</div></div>
-      <div class="bg-slate-500/10 p-2 rounded-xl text-slate-400">&#128244;</div>
+    <div class="modal-foot flex flex-wrap gap-2 justify-end">
+      <button onclick="openDeviceWeb(activeId)" id="btn-open-device" class="btn-ghost"><i class="fa-solid fa-globe text-brand-600"></i> เปิดหน้าเว็บอุปกรณ์</button>
+      <button onclick="openDeviceSettingsModal(activeId)" class="btn-ghost"><i class="fa-solid fa-sliders"></i> ตั้งค่าอุปกรณ์</button>
+      <button onclick="closeChartModal()" class="btn-ghost">ปิดหน้าต่าง</button>
     </div>
   </div>
+</div>
 
-  <!-- Filter & Search -->
-  <div class="flex flex-col lg:flex-row gap-4 mb-8 items-center">
-    <div id="filter-bar" class="flex flex-wrap gap-2 bg-slate-800/50 p-2 rounded-2xl border border-slate-700/50 flex-grow">
-      <button onclick="setFilter('ALL')" class="filter-btn px-4 py-1.5 rounded-xl text-xs font-bold bg-cyan-600/20 text-cyan-400 border border-cyan-500/30" data-zone="ALL">All Zones</button>
+<!-- System settings modal -->
+<div id="settings-modal" class="modal">
+  <div class="modal-panel max-w-lg">
+    <div class="modal-head">
+      <div class="modal-icon bg-brand-100 dark:bg-brand-900/50 text-brand-600 dark:text-brand-300"><i class="fa-solid fa-gear"></i></div>
+      <h3 class="text-lg font-bold text-slate-800 dark:text-slate-100">ตั้งค่าระบบ (MQTT &amp; Google Sheets)</h3>
     </div>
-    <div class="glass flex items-center px-4 py-1 rounded-2xl border border-slate-700 w-full lg:w-64">
-      <svg class="w-4 h-4 text-slate-500 mr-2 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"></path></svg>
-      <input type="text" id="search-box" oninput="renderGrid()" placeholder="Search device..." class="bg-transparent border-none outline-none text-sm text-slate-200 py-2 w-full">
+    <div class="p-6 space-y-4 overflow-y-auto">
+      <div>
+        <label class="lbl" for="cfgHost">HiveMQ host (WSS)</label>
+        <input id="cfgHost" class="field font-mono" placeholder="your-cluster.s1.eu.hivemq.cloud" />
+      </div>
+      <div class="grid grid-cols-3 gap-3">
+        <div><label class="lbl" for="cfgPort">Port</label><input id="cfgPort" class="field tabular-nums" value="8884" /></div>
+        <div><label class="lbl" for="cfgBase">Base topic</label><input id="cfgBase" class="field font-mono" value="factory" /></div>
+        <div><label class="lbl" for="cfgStale">Stale (วินาที)</label><input id="cfgStale" class="field tabular-nums" value="120" /></div>
+      </div>
+      <div class="grid grid-cols-2 gap-3">
+        <div><label class="lbl" for="cfgUser">Username</label><input id="cfgUser" class="field" placeholder="subscribe-only user" /></div>
+        <div><label class="lbl" for="cfgPass">Password</label><input id="cfgPass" type="password" class="field" placeholder="MQTT password" /></div>
+      </div>
+      <div>
+        <label class="lbl" for="cfgGs">Google Sheets /exec URL</label>
+        <input id="cfgGs" class="field font-mono text-xs" placeholder="https://script.google.com/macros/s/.../exec" />
+        <p class="text-[10px] text-slate-400 mt-1">ใช้ดึงกราฟย้อนหลังรายวัน/รายเดือน และข้อมูลรายงาน</p>
+      </div>
+      <div>
+        <label class="lbl" for="cfgDevs">รายชื่ออุปกรณ์ที่แสดง (เว้นว่าง = ทุกตัวที่พบ)</label>
+        <input id="cfgDevs" class="field font-mono" placeholder="zone-A/MED-FRIDGE-01,zone-B/VACCINE-02" />
+      </div>
+
+      <div class="border-t border-slate-100 dark:border-slate-800 pt-4">
+        <div class="flex items-center justify-between mb-2 gap-2 flex-wrap">
+          <span class="lbl mb-0">เกณฑ์อุณหภูมิเริ่มต้น (Default thresholds)</span>
+          <div class="flex gap-1 flex-wrap">
+            <button type="button" onclick="applyPreset(2,8)" class="chip">วัคซีน 2-8°C</button>
+            <button type="button" onclick="applyPreset(-25,-15)" class="chip">ตู้แช่แข็ง -25..-15°C</button>
+            <button type="button" onclick="applyPreset(20,30)" class="chip">ห้องทั่วไป 20-30°C</button>
+          </div>
+        </div>
+        <div class="grid grid-cols-3 gap-3">
+          <div><label class="lbl" for="cfgMin">ต่ำสุด (Min °C)</label><input id="cfgMin" type="number" step="0.1" class="field tabular-nums" value="2" /></div>
+          <div><label class="lbl" for="cfgMax">สูงสุด (Max °C)</label><input id="cfgMax" type="number" step="0.1" class="field tabular-nums" value="8" /></div>
+          <div><label class="lbl" for="cfgWarn">ระยะเฝ้าระวัง (°C)</label><input id="cfgWarn" type="number" step="0.1" class="field tabular-nums" value="0.5" /></div>
+        </div>
+        <p class="text-[10px] text-slate-400 mt-1">ใช้กับอุปกรณ์ที่ยังไม่ได้ตั้งเกณฑ์เฉพาะตัว</p>
+      </div>
+    </div>
+    <div class="modal-foot flex gap-2">
+      <button onclick="saveSettings()" class="btn-primary flex-1">บันทึกและเชื่อมต่อใหม่</button>
+      <button onclick="closeSettingsModal()" class="btn-ghost">ยกเลิก</button>
     </div>
   </div>
+</div>
 
-  <!-- Device Grid -->
-  <div id="device-grid" class="grid grid-cols-1 xs:grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-3 md:gap-4"></div>
+<!-- Per-device settings modal -->
+<div id="device-settings-modal" class="modal">
+  <div class="modal-panel max-w-md">
+    <div class="modal-head">
+      <div class="modal-icon bg-amber-100 dark:bg-amber-900/40 text-amber-600 dark:text-amber-300"><i class="fa-solid fa-sliders"></i></div>
+      <div class="min-w-0">
+        <h3 class="text-lg font-bold text-slate-800 dark:text-slate-100">ตั้งค่าอุปกรณ์</h3>
+        <p class="text-xs text-slate-500 dark:text-slate-400 font-mono truncate" id="dev-cfg-id">device</p>
+      </div>
+    </div>
+    <div class="p-6 space-y-4 overflow-y-auto">
+      <input type="hidden" id="dev-cfg-key" />
+      <div>
+        <label class="lbl" for="dev-cfg-alias">ชื่อแสดงผล (Alias)</label>
+        <input id="dev-cfg-alias" class="field" placeholder="เช่น ตู้เย็นวัคซีน ห้องยา" />
+        <p class="text-[10px] text-slate-400 mt-1">เว้นว่างไว้เพื่อใช้ชื่ออุปกรณ์เดิม</p>
+      </div>
+      <div>
+        <label class="lbl" for="dev-cfg-zone">โซน/พื้นที่ (Zone)</label>
+        <input id="dev-cfg-zone" class="field" placeholder="เช่น zone-A" list="zone-list" />
+        <datalist id="zone-list"></datalist>
+        <p class="text-[10px] text-slate-400 mt-1">เว้นว่างไว้เพื่อใช้โซนจาก MQTT topic</p>
+      </div>
+      <div>
+        <label class="lbl" for="dev-cfg-ip">IP address (สำหรับปุ่มเปิดหน้าเว็บอุปกรณ์)</label>
+        <input id="dev-cfg-ip" class="field font-mono" placeholder="192.168.1.50" spellcheck="false" />
+        <p class="text-[10px] text-slate-400 mt-1">เว้นว่างไว้เพื่อใช้ IP ที่อุปกรณ์ส่งมาเอง</p>
+      </div>
+      <div class="grid grid-cols-2 gap-3">
+        <div><label class="lbl" for="dev-cfg-min">อุณหภูมิต่ำสุด (Min °C)</label><input id="dev-cfg-min" type="number" step="0.1" class="field tabular-nums" /></div>
+        <div><label class="lbl" for="dev-cfg-max">อุณหภูมิสูงสุด (Max °C)</label><input id="dev-cfg-max" type="number" step="0.1" class="field tabular-nums" /></div>
+      </div>
+      <p class="text-[10px] text-slate-400">เว้นว่างไว้เพื่อใช้เกณฑ์เริ่มต้นของระบบ (<span id="dev-cfg-default">--</span>)</p>
+    </div>
+    <div class="modal-foot flex gap-2">
+      <button onclick="saveDeviceSettings()" class="btn-primary flex-1 bg-amber-500 hover:bg-amber-600">บันทึกการตั้งค่า</button>
+      <button onclick="closeDeviceSettingsModal()" class="btn-ghost">ยกเลิก</button>
+    </div>
+  </div>
+</div>
 
-  <!-- IP Modal -->
-  <div id="ip-modal" class="fixed inset-0 bg-black/60 backdrop-blur-sm z-50 hidden items-center justify-center">
-    <div class="glass p-6 rounded-2xl max-w-sm w-full mx-4 border-t-2 border-cyan-500">
-      <h3 class="text-sm font-bold text-cyan-400 mb-1">Set Device IP</h3>
-      <p id="ip-modal-device" class="text-xs text-slate-400 mb-4"></p>
-      <input type="text" id="ip-modal-input" placeholder="192.168.1.x" class="w-full bg-slate-800 border border-slate-600 rounded-xl px-4 py-3 text-sm text-white outline-none focus:border-cyan-500 mb-4 font-mono" spellcheck="false">
+<!-- Device on/off modal -->
+<div id="devices-modal" class="modal">
+  <div class="modal-panel max-w-lg">
+    <div class="modal-head justify-between">
+      <div class="flex items-center gap-3 min-w-0">
+        <div class="modal-icon bg-brand-100 dark:bg-brand-900/50 text-brand-600 dark:text-brand-300"><i class="fa-solid fa-toggle-on"></i></div>
+        <div class="min-w-0">
+          <h3 class="text-lg font-bold text-slate-800 dark:text-slate-100">เปิด/ปิดใช้งานอุปกรณ์</h3>
+          <p class="text-xs text-slate-500 dark:text-slate-400">ที่ปิดไว้จะไม่นับในสถิติ ไม่แจ้งเตือน และไม่เข้ารายงาน</p>
+        </div>
+      </div>
+      <button onclick="closeDevicesModal()" class="w-8 h-8 rounded-full bg-slate-200 dark:bg-slate-700 hover:bg-slate-300 dark:hover:bg-slate-600 text-slate-600 dark:text-slate-200 flex items-center justify-center transition-colors shrink-0">
+        <i class="fa-solid fa-xmark"></i>
+      </button>
+    </div>
+    <div id="devices-list" class="p-4 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800"></div>
+    <div class="modal-foot flex gap-2">
+      <button onclick="setAllDevices(true)" class="btn-ghost flex-1"><i class="fa-solid fa-circle-check text-brand-600"></i> เปิดทั้งหมด</button>
+      <button onclick="setAllDevices(false)" class="btn-ghost flex-1"><i class="fa-solid fa-ban text-slate-400"></i> ปิดทั้งหมด</button>
+      <button onclick="closeDevicesModal()" class="btn-primary px-6">เสร็จสิ้น</button>
+    </div>
+  </div>
+</div>
+
+<!-- Monthly report modal -->
+<div id="report-modal" class="modal">
+  <div class="modal-panel max-w-md">
+    <div class="modal-head">
+      <div class="modal-icon bg-brand-100 dark:bg-brand-900/50 text-brand-600 dark:text-brand-300"><i class="fa-solid fa-calendar-days"></i></div>
+      <h3 class="text-lg font-bold text-slate-800 dark:text-slate-100">ออกรายงานรายเดือน</h3>
+    </div>
+    <div class="p-6 space-y-4">
+      <div class="grid grid-cols-2 gap-3">
+        <div>
+          <label class="lbl" for="report-month">เดือน (Month)</label>
+          <select id="report-month" class="field cursor-pointer">
+            <option value="01">มกราคม (Jan)</option>
+            <option value="02">กุมภาพันธ์ (Feb)</option>
+            <option value="03">มีนาคม (Mar)</option>
+            <option value="04">เมษายน (Apr)</option>
+            <option value="05">พฤษภาคม (May)</option>
+            <option value="06">มิถุนายน (Jun)</option>
+            <option value="07">กรกฎาคม (Jul)</option>
+            <option value="08">สิงหาคม (Aug)</option>
+            <option value="09">กันยายน (Sep)</option>
+            <option value="10">ตุลาคม (Oct)</option>
+            <option value="11">พฤศจิกายน (Nov)</option>
+            <option value="12">ธันวาคม (Dec)</option>
+          </select>
+        </div>
+        <div>
+          <label class="lbl" for="report-year">ปี (Year)</label>
+          <select id="report-year" class="field cursor-pointer"></select>
+        </div>
+      </div>
+      <div>
+        <label class="lbl" for="report-zone">โซน/พื้นที่ (Zone)</label>
+        <select id="report-zone" class="field cursor-pointer"><option value="ALL">ทั้งหมด (All zones)</option></select>
+      </div>
+      <p class="text-[10px] text-slate-400" id="report-note">ดึงค่าเฉลี่ยรายวันจาก Google Sheets (ต้องตั้งค่า /exec URL ในหน้าตั้งค่าระบบ)</p>
+    </div>
+    <div class="modal-foot flex flex-col gap-2">
       <div class="flex gap-2">
-        <button onclick="saveDeviceIP()" class="flex-1 bg-cyan-600 hover:bg-cyan-500 text-white font-bold py-2.5 rounded-xl text-xs transition-colors">SAVE &amp; CONNECT</button>
-        <button onclick="closeIPModal()" class="px-6 bg-slate-700 hover:bg-slate-600 text-slate-300 font-bold py-2.5 rounded-xl text-xs transition-colors">CANCEL</button>
+        <button onclick="previewPrintReport()" class="btn-primary flex-1 bg-sky-500 hover:bg-sky-600"><i class="fa-solid fa-chart-column"></i> พิมพ์กราฟ/รายงาน</button>
+        <button onclick="downloadMonthlyReport()" class="btn-primary flex-1"><i class="fa-solid fa-file-csv"></i> โหลด CSV</button>
+      </div>
+      <button onclick="closeReportModal()" class="btn-ghost w-full">ยกเลิก</button>
+    </div>
+  </div>
+</div>
+
+<!-- Print preview -->
+<div id="print-container" class="fixed inset-0 bg-slate-200 z-[100] flex-col overflow-y-auto">
+  <div class="max-w-[210mm] w-full mx-auto my-8 bg-white shadow-xl min-h-[297mm] flex flex-col print:my-0 print:shadow-none print:w-full print:max-w-full">
+    <div class="p-4 bg-slate-800 text-white flex justify-between items-center no-print sticky top-0 z-10">
+      <h2 class="font-bold text-sm"><i class="fa-solid fa-print mr-2"></i> ตัวอย่างก่อนพิมพ์ (Print preview)</h2>
+      <div class="flex gap-2">
+        <button onclick="window.print()" class="px-5 py-2 bg-emerald-500 hover:bg-emerald-600 rounded-lg font-bold text-sm transition-colors">พิมพ์รายงาน</button>
+        <button onclick="closePrintPreview()" class="px-5 py-2 bg-slate-600 hover:bg-slate-500 rounded-lg font-bold text-sm transition-colors">ปิด</button>
+      </div>
+    </div>
+
+    <div class="p-10 flex-1 bg-white text-slate-800" id="print-content">
+      <div class="text-center mb-6 pb-4 border-b-2 border-slate-800">
+        <h1 class="text-2xl font-bold text-slate-900 mb-1">รายงานสรุปการเฝ้าระวังอุณหภูมิตู้ยาและวัคซีน</h1>
+        <h2 class="text-lg text-slate-700 font-semibold">Sisaket Hospital — Cold Chain Monitoring Report</h2>
+        <p class="text-sm text-slate-600 mt-2 font-medium" id="print-meta-info">ประจำเดือน: ... โซน: ...</p>
+      </div>
+
+      <div class="mb-8 w-full h-[340px] relative page-break"><canvas id="printChartCanvas"></canvas></div>
+
+      <div class="mb-8 page-break">
+        <h3 class="text-base font-bold text-slate-800 mb-3">ตารางสรุปข้อมูลอุปกรณ์ (Device summary)</h3>
+        <table class="w-full text-[12px] border-collapse border border-slate-400">
+          <thead>
+            <tr class="bg-slate-100 text-slate-800">
+              <th class="border border-slate-400 p-2 text-left">อุปกรณ์ (Device)</th>
+              <th class="border border-slate-400 p-2 text-center">โซน (Zone)</th>
+              <th class="border border-slate-400 p-2 text-center">วัน</th>
+              <th class="border border-slate-400 p-2 text-center">เกณฑ์ °C</th>
+              <th class="border border-slate-400 p-2 text-center">เฉลี่ย °C</th>
+              <th class="border border-slate-400 p-2 text-center">สูงสุด</th>
+              <th class="border border-slate-400 p-2 text-center">ต่ำสุด</th>
+              <th class="border border-slate-400 p-2 text-center bg-red-50 text-red-700">วันที่หลุดเกณฑ์</th>
+            </tr>
+          </thead>
+          <tbody id="print-table-body"></tbody>
+        </table>
+        <p class="text-[11px] text-slate-500 mt-2">* แถวไฮไลท์สีแดง = มีวันที่อุณหภูมิหลุดเกณฑ์ที่กำหนดไว้สำหรับอุปกรณ์นั้น</p>
+      </div>
+
+      <div class="mt-16 pt-8 flex justify-between px-8 page-break text-sm">
+        <div class="text-center">
+          <p class="mb-6">ลงชื่อ...................................................ผู้จัดทำ</p>
+          <p>(...................................................)</p>
+          <p class="mt-2">วันที่ ....... / ....... / .......</p>
+        </div>
+        <div class="text-center">
+          <p class="mb-6">ลงชื่อ...................................................ผู้ตรวจสอบ</p>
+          <p>(...................................................)</p>
+          <p class="mt-2">วันที่ ....... / ....... / .......</p>
+        </div>
       </div>
     </div>
   </div>
-
-  <!-- Footer -->
-  <div class="mt-12 mb-4 text-center">
-    <div class="text-[10px] text-slate-600 uppercase tracking-widest">Sisaket Hospital IoT &middot; Static MQTT Dashboard &middot; HiveMQ Cloud</div>
-  </div>
 </div>
+
+<div id="toast-container" class="fixed bottom-6 right-6 z-[110] flex flex-col gap-3 pointer-events-none"></div>
 
 <script>
-// ============================================================
-// CONFIG — Edit these to match your HiveMQ Cloud cluster
-// ============================================================
-const MQTT_CONFIG = {
-  brokerUrl: 'wss://4bdec66bf5984176a4d9eba86f41c7e9.s1.eu.hivemq.cloud:8884/mqtt',
-  username:  'admin',
-  password:  'Admin10700',
-  topicRoot: 'factory/#',
+const $ = id => document.getElementById(id);
+
+function escapeHtml(value) {
+  return String(value).replace(/[&<>'"]/g, c => ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', "'":'&#39;', '"':'&quot;' }[c]));
+}
+
+// ===========================================================================
+// 1. Config (localStorage + optional #hash bootstrap)
+// ===========================================================================
+const cfgKeys = ['cfgHost','cfgPort','cfgUser','cfgPass','cfgBase','cfgStale','cfgGs','cfgDevs','cfgMin','cfgMax','cfgWarn'];
+
+// Shipped defaults point at the hospital cluster so the dashboard connects with
+// no setup. They are only defaults: whatever is typed in the Config dialog (or
+// passed through the #hash bootstrap) is stored in localStorage and wins.
+// Note that anything in here is readable by everyone who opens the page.
+const CFG_DEFAULTS = {
+  cfgHost: '4bdec66bf5984176a4d9eba86f41c7e9.s1.eu.hivemq.cloud',
+  cfgPort: '8884',
+  cfgUser: 'admin',
+  cfgPass: 'Admin10700',
+  cfgBase: 'factory',
+  cfgStale: '120',
+  cfgGs: '',
+  cfgDevs: '',
+  cfgMin: '2',
+  cfgMax: '8',
+  cfgWarn: '0.5',
 };
 
-const THRESHOLDS = { min: 2.0, max: 8.0, warnMargin: 0.5 };
-const STALE_TIMEOUT = 120000;  // 2 min no data = stale
+const cfg = {};
 
-// ============================================================
-// STATE
-// ============================================================
-const devices = {};    // { deviceKey: { name, zone, temp, lastSeen, pin } }
-const zones = new Set();
-let activeFilter = 'ALL';
-let mqttClient = null;
+// Bootstrap config from the URL hash on first load, e.g.
+//   dashboard.html#host=cluster.hivemq.cloud&user=dash_sub&pass=xxx&gs=https://...
+// Values are saved to localStorage and the hash is stripped so credentials do
+// not linger in browser history.
+(function applyHashConfig() {
+  if (!location.hash) return;
+  const map = { host:'cfgHost', port:'cfgPort', user:'cfgUser', pass:'cfgPass', base:'cfgBase',
+                stale:'cfgStale', gs:'cfgGs', devs:'cfgDevs', min:'cfgMin', max:'cfgMax', warn:'cfgWarn' };
+  let touched = false;
+  location.hash.slice(1).split('&').forEach(pair => {
+    const [k, v] = pair.split('=');
+    const key = map[k];
+    if (key && v !== undefined) { localStorage.setItem(key, decodeURIComponent(v)); touched = true; }
+  });
+  if (touched) history.replaceState(null, '', location.pathname + location.search);
+})();
 
-let deviceIPs = {};    // { deviceKey: ipAddress } — persisted in localStorage
-let ipModalKey = null;
+cfgKeys.forEach(k => {
+  const saved = localStorage.getItem(k);
+  $(k).value = (saved !== null) ? saved : CFG_DEFAULTS[k];
+  cfg[k] = $(k).value.trim();
+});
 
-// Load saved IPs
-try { deviceIPs = JSON.parse(localStorage.getItem('deviceIPs') || '{}'); } catch(e) {}
+function defaultMin()  { const v = parseFloat(cfg.cfgMin);  return isNaN(v) ? 2 : v; }
+function defaultMax()  { const v = parseFloat(cfg.cfgMax);  return isNaN(v) ? 8 : v; }
+function warnMargin()  { const v = parseFloat(cfg.cfgWarn); return isNaN(v) ? 0.5 : Math.max(0, v); }
+</script>
 
-// ============================================================
-// MQTT CONNECTION
-// ============================================================
-function connectMQTT() {
-  setStatus('Connecting...', 'text-yellow-500', 'bg-yellow-500 animate-pulse');
+<script>
+// ===========================================================================
+// 2. Per-device overrides: { id: { alias, zone, ip, min, max, off } }
+// ===========================================================================
+let devCfg = {};
+try { devCfg = JSON.parse(localStorage.getItem('devCfg') || '{}') || {}; }
+catch (e) { console.warn('bad devCfg', e); devCfg = {}; }
 
-  mqttClient = mqtt.connect(MQTT_CONFIG.brokerUrl, {
-    username: MQTT_CONFIG.username,
-    password: MQTT_CONFIG.password,
-    protocol: 'wss',
+// The previous dashboard kept manually typed IPs under their own storage key.
+// Fold them into devCfg once so nobody has to retype an address after upgrading.
+(function migrateDeviceIPs() {
+  let legacy = null;
+  try { legacy = JSON.parse(localStorage.getItem('deviceIPs') || 'null'); } catch (e) { legacy = null; }
+  if (!legacy || typeof legacy !== 'object') return;
+  Object.keys(legacy).forEach(id => {
+    if (!legacy[id]) return;
+    const entry = devCfg[id] || (devCfg[id] = {});
+    if (!entry.ip) entry.ip = String(legacy[id]);
+  });
+  localStorage.setItem('devCfg', JSON.stringify(devCfg));
+})();
+
+function saveDevCfg() { localStorage.setItem('devCfg', JSON.stringify(devCfg)); }
+
+// A device id is "<zone>/<name>" — exactly the key the backend writes into the
+// DataLog sheet, so one string works for both MQTT and Google Sheets lookups.
+function devName(id)  { const i = String(id).indexOf('/'); return i < 0 ? String(id) : String(id).slice(i + 1); }
+function devAlias(id) { const c = devCfg[id]; return (c && c.alias) ? c.alias : devName(id); }
+function devZone(id) {
+  const c = devCfg[id];
+  if (c && c.zone) return c.zone;
+  const i = String(id).indexOf('/');
+  return i > 0 ? String(id).slice(0, i) : 'UNASSIGNED';
+}
+function devIp(id) {
+  const c = devCfg[id];
+  if (c && c.ip) return c.ip;
+  const d = devices[id];
+  return (d && d.ip) ? d.ip : '';
+}
+// Stored as `off` so every device already in localStorage stays enabled.
+function devEnabled(id) { const c = devCfg[id]; return !(c && c.off); }
+function devMin(id) { const c = devCfg[id]; return (c && c.min !== undefined && c.min !== '') ? +c.min : defaultMin(); }
+function devMax(id) { const c = devCfg[id]; return (c && c.max !== undefined && c.max !== '') ? +c.max : defaultMax(); }
+
+// ===========================================================================
+// 3. Theme
+// ===========================================================================
+const THEME_ORDER = ['auto', 'light', 'dark'];
+const THEME_TH = { auto: 'อัตโนมัติ', light: 'สว่าง', dark: 'มืด' };
+const THEME_ICON = { auto: 'fa-circle-half-stroke', light: 'fa-sun', dark: 'fa-moon' };
+let themePref = localStorage.getItem('themePref');
+if (!THEME_ORDER.includes(themePref)) themePref = 'auto';
+
+function isDark() { return document.documentElement.classList.contains('dark'); }
+
+function applyTheme() {
+  const dark = themePref === 'dark' || (themePref === 'auto' && matchMedia('(prefers-color-scheme: dark)').matches);
+  document.documentElement.classList.toggle('dark', dark);
+  $('theme-label').textContent = THEME_TH[themePref];
+  $('theme-icon').className = 'fa-solid ' + THEME_ICON[themePref] + ' w-5 text-center text-slate-400';
+  applyChartTheme();
+}
+
+function cycleTheme() {
+  themePref = THEME_ORDER[(THEME_ORDER.indexOf(themePref) + 1) % THEME_ORDER.length];
+  localStorage.setItem('themePref', themePref);
+  applyTheme();
+}
+
+matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => { if (themePref === 'auto') applyTheme(); });
+
+// ===========================================================================
+// 4. Shell: sidebar, clock, toasts, audio
+// ===========================================================================
+function toggleSidebar() {
+  const sidebar = $('sidebar'), overlay = $('sidebar-overlay');
+  if (sidebar.classList.contains('-translate-x-full')) {
+    sidebar.classList.remove('-translate-x-full');
+    overlay.classList.remove('hidden');
+    setTimeout(() => overlay.classList.remove('opacity-0'), 10);
+  } else {
+    sidebar.classList.add('-translate-x-full');
+    overlay.classList.add('opacity-0');
+    setTimeout(() => overlay.classList.add('hidden'), 300);
+  }
+}
+
+function updateClock() {
+  const now = new Date();
+  $('clock').textContent = now.toLocaleTimeString('th-TH', { hour:'2-digit', minute:'2-digit', second:'2-digit' });
+  $('date-display').textContent = now.toLocaleDateString('th-TH', { day:'2-digit', month:'short', year:'numeric' });
+}
+setInterval(updateClock, 1000);
+updateClock();
+
+function showToast(message, type) {
+  const container = $('toast-container');
+  const icons = {
+    success: '<i class="fa-solid fa-circle-check text-emerald-500"></i>',
+    warn:    '<i class="fa-solid fa-triangle-exclamation text-amber-500"></i>',
+    error:   '<i class="fa-solid fa-circle-exclamation text-red-500"></i>',
+  };
+  const toast = document.createElement('div');
+  toast.className = 'toast-enter pointer-events-auto flex items-center gap-3 px-5 py-3 rounded-xl shadow-xl border border-slate-100 dark:border-slate-700 bg-white dark:bg-slate-800 max-w-xs';
+  toast.innerHTML = '<div class="text-xl shrink-0">' + (icons[type] || icons.success) + '</div>' +
+                    '<div class="text-sm font-bold text-slate-700 dark:text-slate-100">' + escapeHtml(message) + '</div>';
+  container.appendChild(toast);
+  setTimeout(() => {
+    toast.style.transition = 'all .3s ease';
+    toast.style.opacity = '0';
+    toast.style.transform = 'translateX(110%)';
+    setTimeout(() => toast.remove(), 300);
+  }, 3800);
+}
+
+let audioCtx = null, audioEnabled = false, alertTimer = null;
+
+function toggleAudio() {
+  audioEnabled = !audioEnabled;
+  $('btn-audio').innerHTML = '<i class="fa-solid ' + (audioEnabled ? 'fa-volume-high text-brand-600' : 'fa-volume-xmark') + ' text-lg"></i>';
+  if (audioEnabled) {
+    if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+    if (audioCtx.state === 'suspended') audioCtx.resume();
+    showToast('เปิดเสียงแจ้งเตือนแล้ว', 'success');
+  } else {
+    stopAlertSound();
+    showToast('ปิดเสียงแจ้งเตือนแล้ว', 'warn');
+  }
+  syncAlertSound();
+}
+
+function beep() {
+  if (!audioCtx) return;
+  const osc = audioCtx.createOscillator(), gain = audioCtx.createGain();
+  osc.type = 'sine';
+  osc.frequency.value = 880;
+  gain.gain.setValueAtTime(0.0001, audioCtx.currentTime);
+  gain.gain.exponentialRampToValueAtTime(0.25, audioCtx.currentTime + 0.02);
+  gain.gain.exponentialRampToValueAtTime(0.0001, audioCtx.currentTime + 0.4);
+  osc.connect(gain).connect(audioCtx.destination);
+  osc.start();
+  osc.stop(audioCtx.currentTime + 0.42);
+}
+
+function stopAlertSound() { if (alertTimer) { clearInterval(alertTimer); alertTimer = null; } }
+
+function syncAlertSound() {
+  const critical = Object.keys(devices).some(id => statusOf(id) === 'crit');
+  if (audioEnabled && critical) {
+    if (!alertTimer) { beep(); alertTimer = setInterval(beep, 4000); }
+  } else {
+    stopAlertSound();
+  }
+}
+
+// ===========================================================================
+// 5. Device state
+// ===========================================================================
+let devices = {};       // id -> device record
+let activeId = null;    // device shown in the chart modal
+let demoMode = false;
+
+function blankDevice(id, expected = false) {
+  return { id, expected, temp:NaN, rssi:null, fw:'', mac:'', ip:null, lastTs:0, link:'unknown', history:[], lastAlert:null };
+}
+
+// Ids come from MQTT topic segments, so keep only what a topic may contain.
+function cleanDeviceId(id) { return String(id).replace(/[^A-Za-z0-9_./-]/g, '').trim(); }
+
+function visibleDeviceIds() {
+  return new Set((cfg.cfgDevs || '').split(',').map(cleanDeviceId).filter(Boolean));
+}
+
+function shouldShowDevice(id) {
+  const allowed = visibleDeviceIds();
+  return !allowed.size || allowed.has(id);
+}
+
+function seedExpected() {
+  if (!cfg.cfgDevs) return;
+  cfg.cfgDevs.split(',').map(cleanDeviceId).filter(Boolean).forEach(id => {
+    if (!devices[id]) devices[id] = blankDevice(id, true);
+    else devices[id].expected = true;
+    renderCard(id);
+  });
+}
+
+function staleSeconds() { return Math.max(5, parseInt(cfg.cfgStale || '120', 10)); }
+
+// link status (MQTT freshness) -> ok | stale | offline | unknown
+function linkStatus(d) {
+  if (d.link === 'offline') return 'offline';
+  if (!d.lastTs) return 'unknown';
+  return ((Date.now() - d.lastTs) / 1000) > staleSeconds() ? 'stale' : 'ok';
+}
+
+// full status -> ok | warn | crit | stale | offline | unknown | disabled
+function statusOf(id) {
+  const d = devices[id];
+  if (!d) return 'unknown';
+  if (!devEnabled(id)) return 'disabled';
+  const link = linkStatus(d);
+  if (link !== 'ok') return link;
+  if (isNaN(d.temp)) return 'unknown';
+  const min = devMin(id), max = devMax(id), margin = warnMargin();
+  if (d.temp < min || d.temp > max) return 'crit';
+  if (d.temp < min + margin || d.temp > max - margin) return 'warn';
+  return 'ok';
+}
+
+const STATUS_META = {
+  ok:      { bar:'bg-emerald-500', text:'text-emerald-600 dark:text-emerald-400', label:'ปกติ',            rank:3 },
+  warn:    { bar:'bg-amber-500',   text:'text-amber-500',                        label:'เฝ้าระวัง',       rank:1 },
+  crit:    { bar:'bg-red-500',     text:'text-red-600 dark:text-red-400',        label:'หลุดเกณฑ์ (CRIT)', rank:0 },
+  stale:   { bar:'bg-slate-300',   text:'text-slate-400',                        label:'ขาดการติดต่อ',    rank:2 },
+  offline: { bar:'bg-slate-400',   text:'text-slate-400',                        label:'ออฟไลน์',         rank:2 },
+  unknown: { bar:'bg-slate-300',   text:'text-slate-400',                        label:'ไม่มีข้อมูล',      rank:4 },
+  disabled:{ bar:'bg-slate-300 dark:bg-slate-700', text:'text-slate-400',        label:'ปิดใช้งาน',       rank:6 },
+};
+
+function fmtAge(ts) {
+  if (!ts) return 'ยังไม่มีข้อมูล';
+  const s = Math.max(0, Math.round((Date.now() - ts) / 1000));
+  if (s < 10) return 'เมื่อสักครู่';
+  if (s < 60) return s + ' วินาทีที่แล้ว';
+  const m = Math.round(s / 60);
+  if (m < 60) return m + ' นาทีที่แล้ว';
+  return Math.round(m / 60) + ' ชั่วโมงที่แล้ว';
+}
+
+function fmtLimits(id) { return devMin(id) + ' ถึง ' + devMax(id); }
+
+// How much of the stale window is left, as a 0-100 bar width.
+function freshness(d) {
+  if (!d.lastTs) return 0;
+  const pct = 100 - ((Date.now() - d.lastTs) / 1000 / staleSeconds()) * 100;
+  return Math.max(0, Math.min(100, pct));
+}
+</script>
+
+<script>
+// ===========================================================================
+// 6. Grid rendering
+// ===========================================================================
+function findCard(id) {
+  return $('device-grid').querySelector('[data-id="' + CSS.escape(id) + '"]');
+}
+
+function renderCard(id) {
+  const d = devices[id];
+  if (!d) return;
+  let el = findCard(id);
+  let created = false;
+  if (!el) {
+    created = true;
+    el = document.createElement('div');
+    el.dataset.id = id;
+    el.setAttribute('role', 'button');
+    el.setAttribute('tabindex', '0');
+    // The gear sits inside the card, and this handler is the first one the
+    // click reaches, so the branch has to happen here rather than in a
+    // delegated listener further up.
+    el.addEventListener('click', e => {
+      const gear = e.target.closest('[data-gear]');
+      if (gear) { openDeviceSettingsModal(gear.dataset.gear); return; }
+      openChartModal(id);
+    });
+    el.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openChartModal(id); } });
+    $('device-grid').appendChild(el);
+  }
+
+  const st = statusOf(id);
+  const m = STATUS_META[st];
+  const dark = st === 'stale' || st === 'offline' || st === 'unknown';
+  const tempStr = (dark || isNaN(d.temp)) ? '--.-' : d.temp.toFixed(1);
+  const rssiStr = d.rssi != null ? d.rssi + ' dBm' : '';
+  const ip = devIp(id);
+
+  // A new reading arrives every few seconds. Swapping innerHTML for it made the
+  // whole card repaint — visible as a flicker — so only layout-level things
+  // (status colour, labels, limits, which nodes exist) rebuild the card; the
+  // numbers are written straight into the nodes that hold them.
+  const sig = [st, devAlias(id), devZone(id), devMin(id), devMax(id), ip, d.rssi != null].join('|');
+  if (!created && el.dataset.sig === sig) {
+    const set = (sel, text) => {
+      const node = el.querySelector(sel);
+      if (node && node.textContent !== text) node.textContent = text;
+    };
+    set('.card-temp', tempStr);
+    set('.card-rssi', rssiStr);
+    set('.card-time', fmtAge(d.lastTs));
+    const bar = el.querySelector('.card-fresh');
+    if (bar) bar.style.width = freshness(d) + '%';
+    return;
+  }
+  el.dataset.sig = sig;
+
+  const hidden = !created && el.classList.contains('hidden');
+  el.className = 'card p-5 pb-6 cursor-pointer hover:shadow-md transition-all relative overflow-hidden group ' +
+    (created ? 'card-enter ' : '') + (hidden ? 'hidden ' : '') +
+    (st === 'disabled' ? 'opacity-60 ' : '') + (st === 'crit' ? 'ring-alert' : '');
+  el.innerHTML =
+    '<div class="absolute top-0 left-0 w-full h-1 ' + m.bar + '"></div>' +
+    '<div class="flex justify-between items-start gap-2 mb-3">' +
+      '<div class="min-w-0">' +
+        '<h3 class="text-sm font-bold text-slate-800 dark:text-slate-100 truncate">' + escapeHtml(devAlias(id)) + '</h3>' +
+        '<p class="text-[10px] text-slate-500 dark:text-slate-400 font-semibold uppercase truncate">' + escapeHtml(devZone(id)) +
+          ' <span class="opacity-60 normal-case font-mono">(' + escapeHtml(devName(id)) + ')</span></p>' +
+      '</div>' +
+      '<span class="shrink-0 px-2 py-1 rounded-md bg-slate-50 dark:bg-slate-800 border border-slate-100 dark:border-slate-700 text-[9px] font-bold ' + m.text + '">' + m.label + '</span>' +
+    '</div>' +
+    '<div class="flex items-end justify-between my-3 gap-2">' +
+      '<div>' +
+        '<div class="flex items-baseline gap-1">' +
+          '<span class="card-temp text-3xl font-bold tracking-tight tabular-nums ' + m.text + '">' + tempStr + '</span>' +
+          '<span class="text-sm font-semibold ' + m.text + ' opacity-70">°C</span>' +
+        '</div>' +
+        '<div class="text-[10px] text-slate-400 mt-1">เกณฑ์: ' + fmtLimits(id) + '°C</div>' +
+      '</div>' +
+      '<div class="flex items-center gap-1 shrink-0">' +
+        (ip ? '<a href="http://' + escapeHtml(ip) + '/" target="_blank" rel="noopener" onclick="event.stopPropagation()" title="' + escapeHtml(ip) + '" class="icon-btn hover:bg-sky-100 hover:text-sky-600"><i class="fa-solid fa-globe text-[11px]"></i></a>' : '') +
+        '<button type="button" data-gear="' + escapeHtml(id) + '" title="ตั้งค่าอุปกรณ์" class="icon-btn hover:bg-amber-100 hover:text-amber-600"><i class="fa-solid fa-gear text-[11px]"></i></button>' +
+        '<span class="icon-btn group-hover:bg-brand-50 group-hover:text-brand-600"><i class="fa-solid fa-chart-line text-[11px]"></i></span>' +
+      '</div>' +
+    '</div>' +
+    '<div class="flex items-center justify-between border-t border-slate-100 dark:border-slate-800 pt-3 mt-2 gap-2">' +
+      '<div class="flex items-center gap-1.5 text-[10px] text-slate-500 dark:text-slate-400 min-w-0">' +
+        '<i class="fa-regular fa-clock"></i><span class="card-time truncate">' + fmtAge(d.lastTs) + '</span>' +
+      '</div>' +
+      '<span class="card-rssi text-[10px] text-slate-400 shrink-0">' + escapeHtml(rssiStr) + '</span>' +
+    '</div>' +
+    '<div class="absolute bottom-0 left-0 right-0 h-1 bg-slate-100 dark:bg-slate-800">' +
+      '<div class="card-fresh h-full ' + m.bar + ' transition-all duration-1000" style="width:' + freshness(d) + '%"></div>' +
+    '</div>';
+}
+
+const view = { query: '', status: 'all', zone: 'ALL', sort: 'name' };
+
+function zoneList() {
+  const zones = new Set();
+  Object.keys(devices).forEach(id => zones.add(devZone(id)));
+  return Array.from(zones).sort();
+}
+
+function renderFilterBar() {
+  const counts = { all:0, ok:0, warn:0, crit:0, down:0, disabled:0 };
+  Object.keys(devices).forEach(id => {
+    const st = statusOf(id);
+    if (st === 'disabled') { counts.disabled++; return; }
+    counts.all++;
+    if (st === 'ok') counts.ok++;
+    else if (st === 'warn') counts.warn++;
+    else if (st === 'crit') counts.crit++;
+    else counts.down++;
+  });
+
+  const statuses = [
+    ['all',  'ทั้งหมด',      counts.all],
+    ['ok',   'ปกติ',         counts.ok],
+    ['warn', 'เฝ้าระวัง',    counts.warn],
+    ['crit', 'หลุดเกณฑ์',    counts.crit],
+    ['down', 'ขาดการติดต่อ', counts.down],
+  ];
+  if (counts.disabled) statuses.push(['disabled', 'ปิดใช้งาน', counts.disabled]);
+  // Chips carry their filter in data attributes: a zone name is user-typed
+  // text, so it must never be spliced into an inline handler.
+  let html = statuses.map(([key, label, n]) =>
+    '<button type="button" data-status="' + key + '" class="chip ' + (view.status === key ? 'chip-on' : '') + '">' +
+    label + ' (' + n + ')</button>').join('');
+
+  // Zone chips count only what the grid can show, so the numbers add up.
+  const zones = Array.from(new Set(Object.keys(devices).filter(devEnabled).map(devZone))).sort();
+  if (zones.length > 1) {
+    html += '<span class="w-px bg-slate-200 dark:bg-slate-700 mx-1"></span>';
+    html += '<button type="button" data-zone="ALL" class="chip ' + (view.zone === 'ALL' ? 'chip-on' : '') + '">ทุกโซน</button>';
+    html += zones.map(z => {
+      const n = Object.keys(devices).filter(id => devEnabled(id) && devZone(id) === z).length;
+      return '<button type="button" data-zone="' + escapeHtml(z) + '" class="chip ' +
+             (view.zone === z ? 'chip-on' : '') + '">' + escapeHtml(z) + ' (' + n + ')</button>';
+    }).join('');
+  }
+  const bar = $('filter-bar');
+  if (bar.dataset.sig !== html) { bar.dataset.sig = html; bar.innerHTML = html; }
+}
+
+$('filter-bar').addEventListener('click', e => {
+  const btn = e.target.closest('button');
+  if (!btn) return;
+  if (btn.dataset.status) setStatusFilter(btn.dataset.status);
+  else if (btn.dataset.zone) setZoneFilter(btn.dataset.zone);
+});
+
+// The sidebar exposes three of the filters ('all', 'down', 'alert'); the chip
+// bar exposes all five. 'alert' and 'crit' are the same filter under two names.
+function setStatusFilter(key) {
+  view.status = (key === 'alert') ? 'crit' : key;
+  const nav = { all:'all', down:'down', crit:'alert' }[view.status] || null;
+  document.querySelectorAll('[data-nav]').forEach(b => b.classList.toggle('side-on', b.dataset.nav === nav));
+  renderFilterBar();
+  applyGridView();
+}
+
+function setZoneFilter(zone) {
+  view.zone = zone;
+  renderFilterBar();
+  applyGridView();
+}
+
+function matchesStatus(st) {
+  switch (view.status) {
+    case 'all':   return st !== 'disabled';   // the grid lists what is monitored
+    case 'ok':    return st === 'ok';
+    case 'warn':  return st === 'warn';
+    case 'crit':
+    case 'alert': return st === 'crit';
+    case 'down':  return st === 'stale' || st === 'offline' || st === 'unknown';
+    case 'disabled': return st === 'disabled';
+    default:      return true;
+  }
+}
+
+function applyGridView() {
+  const grid = $('device-grid');
+  const ids = Object.keys(devices);
+  const q = view.query.toLowerCase();
+
+  let visible = 0;
+  ids.forEach(id => {
+    const card = findCard(id);
+    if (!card) return;
+    const hay = (id + ' ' + devAlias(id) + ' ' + devZone(id)).toLowerCase();
+    const show = (!q || hay.includes(q)) && matchesStatus(statusOf(id)) && (view.zone === 'ALL' || devZone(id) === view.zone);
+    card.classList.toggle('hidden', !show);
+    if (show) visible++;
+  });
+
+  const sorted = ids.slice().sort((a, b) => {
+    const da = devices[a], db = devices[b];
+    // Disabled devices always sink to the bottom, whatever the sort is.
+    const off = (devEnabled(a) ? 0 : 1) - (devEnabled(b) ? 0 : 1);
+    if (off !== 0) return off;
+    switch (view.sort) {
+      case 'temp-desc': {
+        const ta = isNaN(da.temp) ? -Infinity : da.temp, tb = isNaN(db.temp) ? -Infinity : db.temp;
+        return tb !== ta ? tb - ta : a.localeCompare(b);
+      }
+      case 'temp-asc': {
+        const ta = isNaN(da.temp) ? Infinity : da.temp, tb = isNaN(db.temp) ? Infinity : db.temp;
+        return ta !== tb ? ta - tb : a.localeCompare(b);
+      }
+      case 'status': {
+        const r = STATUS_META[statusOf(a)].rank - STATUS_META[statusOf(b)].rank;
+        return r !== 0 ? r : a.localeCompare(b);
+      }
+      case 'recent': {
+        const r = (db.lastTs || 0) - (da.lastTs || 0);
+        return r !== 0 ? r : a.localeCompare(b);
+      }
+      default: return devAlias(a).localeCompare(devAlias(b), 'th');
+    }
+  });
+  // appendChild() detaches and re-attaches the node, so replaying the whole
+  // order every sweep repainted every card. Only touch the DOM on a change.
+  const current = Array.from(grid.querySelectorAll('[data-id]')).map(el => el.dataset.id);
+  if (current.length !== sorted.length || sorted.some((id, i) => current[i] !== id)) {
+    sorted.forEach(id => { const card = findCard(id); if (card) grid.appendChild(card); });
+    const tail = grid.querySelector('[data-empty]');
+    if (tail) grid.appendChild(tail);   // keep the empty-state message last
+  }
+
+  // "total" is the pool the current filter draws from: the disabled chip counts
+  // disabled devices, every other view counts the enabled ones.
+  const showingOff = view.status === 'disabled';
+  const total = ids.filter(id => devEnabled(id) !== showingOff).length;
+  const offCount = ids.length - ids.filter(devEnabled).length;
+  let empty = grid.querySelector('[data-empty]');
+  if (total === 0 || visible === 0) {
+    if (!empty) {
+      empty = document.createElement('div');
+      empty.dataset.empty = '1';
+      empty.className = 'col-span-full py-14 text-center text-slate-400';
+      grid.appendChild(empty);
+    }
+    let msg;
+    if (ids.length === 0) msg = 'ยังไม่ได้รับข้อมูลจากอุปกรณ์';
+    else if (total === 0 && !showingOff) msg = 'อุปกรณ์ทั้งหมดถูกปิดใช้งานอยู่ (' + offCount + ' ตัว) — เปิดได้ที่เมนูเครื่องมือ';
+    else msg = 'ไม่พบอุปกรณ์ที่ตรงกับตัวกรอง';
+    empty.innerHTML = '<i class="fa-solid fa-box-open text-4xl mb-3 opacity-50"></i><p class="text-sm">' + msg + '</p>';
+  } else if (empty) {
+    empty.remove();
+  }
+
+  const offNote = (offCount && !showingOff) ? ' · ปิดใช้งาน ' + offCount : '';
+  $('deviceHint').textContent = ids.length === 0 ? 'กำลังรอข้อมูลจาก MQTT'
+    : (visible === total ? total + ' อุปกรณ์' + offNote
+                         : 'แสดง ' + visible + ' จาก ' + total + ' อุปกรณ์' + offNote);
+}
+
+$('qSearch').addEventListener('input', e => { view.query = e.target.value.trim(); applyGridView(); });
+$('qSort').addEventListener('change', e => { view.sort = e.target.value; applyGridView(); });
+
+// ===========================================================================
+// 7. Stats + staleness sweep
+// ===========================================================================
+function refreshStaleness() {
+  const temps = [];
+  const breached = [];
+  let ok = 0, warn = 0, crit = 0, down = 0, disabled = 0;
+
+  Object.values(devices).forEach(d => {
+    if (!shouldShowDevice(d.id)) {
+      const card = findCard(d.id);
+      if (card) card.remove();
+      delete devices[d.id];
+      if (activeId === d.id) closeChartModal();
+      return;
+    }
+    const st = statusOf(d.id);
+    if (st === 'disabled') {
+      // Not monitored: no counts, no averages, no alerts.
+      disabled++;
+      d.lastAlert = st;
+      renderCard(d.id);
+      return;
+    }
+    if (st === 'ok') ok++;
+    else if (st === 'warn') warn++;
+    else if (st === 'crit') { crit++; breached.push(devAlias(d.id)); }
+    else down++;
+
+    if (st === 'ok' || st === 'warn' || st === 'crit') {
+      if (!isNaN(d.temp)) temps.push(d.temp);
+    }
+    if (d.lastAlert !== st) {
+      if (st === 'crit') showToast('อุณหภูมิหลุดเกณฑ์: ' + devAlias(d.id) + ' ' + (isNaN(d.temp) ? '--' : d.temp.toFixed(1)) + '°C', 'error');
+      else if (st === 'warn' && d.lastAlert && d.lastAlert !== 'crit') showToast('เฝ้าระวัง: ' + devAlias(d.id) + ' ' + d.temp.toFixed(1) + '°C', 'warn');
+      else if ((st === 'offline' || st === 'stale') && d.lastAlert && d.lastAlert !== 'offline' && d.lastAlert !== 'stale') showToast('ขาดการติดต่อ: ' + devAlias(d.id), 'warn');
+      d.lastAlert = st;
+    }
+    renderCard(d.id);
+  });
+
+  const total = Object.keys(devices).length - disabled;
+  $('stat-total').textContent = total;
+  const note = $('stat-disabled-note');
+  note.textContent = disabled ? '+' + disabled + ' ปิดใช้งาน' : '';
+  note.classList.toggle('hidden', disabled === 0);
+  $('stat-ok').textContent = ok;
+  $('stat-warn').textContent = warn;
+  $('stat-crit').textContent = crit;
+  $('stat-stale').textContent = down;
+
+  $('sTemp').textContent = temps.length ? (temps.reduce((x, y) => x + y, 0) / temps.length).toFixed(1) : '--';
+  $('sMinMax').textContent = temps.length ? Math.min(...temps).toFixed(1) + ' / ' + Math.max(...temps).toFixed(1) : '--';
+  $('sBreach').textContent = crit;
+  $('sBreachWho').textContent = breached.length ? breached.join(', ') : 'ทุกเครื่องอยู่ในเกณฑ์';
+
+  $('stat-crit-box').classList.toggle('ring-alert', crit > 0);
+  const alertBadge = $('sidebar-alert-badge');
+  alertBadge.textContent = crit;
+  alertBadge.classList.toggle('hidden', crit === 0);
+  const downBadge = $('sidebar-offline-badge');
+  downBadge.textContent = down;
+  downBadge.classList.toggle('hidden', down === 0);
+  const offBadge = $('sidebar-disabled-badge');
+  offBadge.textContent = disabled;
+  offBadge.classList.toggle('hidden', disabled === 0);
+
+  syncAlertSound();
+  if (activeId) updateDetail();
+  renderFilterBar();
+  applyGridView();
+}
+setInterval(refreshStaleness, 2000);
+</script>
+
+<script>
+// ===========================================================================
+// 8. Chart (one temperature plot; aggregated ranges add min/max and limits)
+// ===========================================================================
+const C_MAIN = '#f97316';
+const C_MIN  = '#0ea5e9';
+const C_MAX  = '#ef4444';
+
+function withAlpha(hex, alpha) {
+  const n = parseInt(hex.slice(1), 16);
+  return 'rgba(' + ((n >> 16) & 255) + ',' + ((n >> 8) & 255) + ',' + (n & 255) + ',' + alpha + ')';
+}
+
+function lineDataset(label, color, opts) {
+  return Object.assign({
+    label, data: [], borderColor: color, backgroundColor: withAlpha(color, 0.10),
+    pointRadius: 0, pointHoverRadius: 5, pointHoverBorderWidth: 2, pointBackgroundColor: color,
+    borderWidth: 2, tension: .3, fill: false, spanGaps: true,
+    borderJoinStyle: 'round', borderCapStyle: 'round',
+  }, opts || {});
+}
+
+const chartT = new Chart($('chartT').getContext('2d'), {
+  type: 'line',
+  data: {
+    labels: [],
+    datasets: [
+      lineDataset('อุณหภูมิ', C_MAIN, { fill: true }),
+      lineDataset('ต่ำสุด', C_MIN, { borderWidth: 1.5, hidden: true }),
+      lineDataset('สูงสุด', C_MAX, { borderWidth: 1.5, hidden: true }),
+      lineDataset('เกณฑ์ล่าง', '#94a3b8', { borderWidth: 1, borderDash: [6, 4], tension: 0 }),
+      lineDataset('เกณฑ์บน', '#94a3b8', { borderWidth: 1, borderDash: [6, 4], tension: 0 }),
+    ],
+  },
+  options: {
+    responsive: true,
+    maintainAspectRatio: false,
+    animation: false,
+    interaction: { intersect: false, mode: 'index' },
+    scales: {
+      x: { ticks: { maxTicksLimit: 8, maxRotation: 0, autoSkip: true }, grid: { display: false }, border: { width: 1 } },
+      y: { ticks: { maxTicksLimit: 6 }, grid: { lineWidth: 1 }, border: { display: false }, afterFit: axis => { axis.width = 46; } },
+    },
+    plugins: {
+      legend: { display: true, position: 'bottom', labels: { boxWidth: 12, boxHeight: 2, font: { size: 10 }, filter: item => !item.text.startsWith('เกณฑ์') } },
+      tooltip: { displayColors: false, borderWidth: 1, padding: 9, titleFont: { weight: 500 }, bodyFont: { weight: 600 } },
+    },
+  },
+});
+
+function applyChartTheme() {
+  if (typeof chartT === 'undefined') return;
+  const dark = isDark();
+  const muted = dark ? '#94a3b8' : '#64748b';
+  const grid = dark ? 'rgba(148,163,184,.18)' : 'rgba(100,116,139,.16)';
+  const surface = dark ? '#0f172a' : '#ffffff';
+  const ink = dark ? '#e2e8f0' : '#1e293b';
+  const border = dark ? '#334155' : '#e2e8f0';
+  chartT.data.datasets.forEach(ds => { ds.pointHoverBorderColor = surface; });
+  chartT.options.scales.x.ticks.color = muted;
+  chartT.options.scales.y.ticks.color = muted;
+  chartT.options.scales.y.grid.color = grid;
+  chartT.options.scales.x.border.color = border;
+  chartT.options.plugins.legend.labels.color = muted;
+  const tt = chartT.options.plugins.tooltip;
+  tt.backgroundColor = surface;
+  tt.titleColor = muted;
+  tt.bodyColor = ink;
+  tt.borderColor = border;
+  chartT.update();
+}
+
+function updateTable(labels, main, mins, maxs, aggregated) {
+  $('thTime').textContent = aggregated ? 'ช่วงเวลา' : 'เวลา';
+  $('thTemp').textContent = aggregated ? 'เฉลี่ย (°C)' : 'อุณหภูมิ (°C)';
+  $('thMin').classList.toggle('hidden', !aggregated);
+  $('thMax').classList.toggle('hidden', !aggregated);
+
+  const tbody = $('tableBody');
+  tbody.textContent = '';
+  const cell = (v, first) => {
+    const td = document.createElement('td');
+    td.className = 'px-4 py-1.5 ' + (first ? 'text-left text-slate-500 dark:text-slate-400' : 'text-right text-slate-700 dark:text-slate-200');
+    td.textContent = (v == null || (typeof v === 'number' && isNaN(v))) ? '--' : (typeof v === 'number' ? v.toFixed(1) : String(v));
+    return td;
+  };
+  for (let i = labels.length - 1; i >= 0; i--) {   // latest first
+    const tr = document.createElement('tr');
+    tr.className = 'border-t border-slate-100 dark:border-slate-800';
+    tr.appendChild(cell(labels[i], true));
+    tr.appendChild(cell(main[i], false));
+    if (aggregated) {
+      tr.appendChild(cell(mins[i], false));
+      tr.appendChild(cell(maxs[i], false));
+    }
+    tbody.appendChild(tr);
+  }
+}
+
+function setChartSeries(labels, main, mins, maxs, aggregated) {
+  const ds = chartT.data.datasets;
+  chartT.data.labels = labels;
+  ds[0].label = aggregated ? 'เฉลี่ย' : 'อุณหภูมิ';
+  ds[0].data = main;
+  ds[0].fill = !aggregated;
+  ds[1].data = aggregated ? mins : [];
+  ds[1].hidden = !aggregated;
+  ds[2].data = aggregated ? maxs : [];
+  ds[2].hidden = !aggregated;
+  // Threshold guides run the whole width so an excursion is obvious at a glance.
+  const lo = activeId ? devMin(activeId) : defaultMin();
+  const hi = activeId ? devMax(activeId) : defaultMax();
+  ds[3].data = labels.map(() => lo);
+  ds[4].data = labels.map(() => hi);
+  $('chartTTitle').textContent = aggregated ? 'อุณหภูมิเฉลี่ย / ต่ำสุด / สูงสุด (°C)' : 'อุณหภูมิ (°C)';
+  chartT.update();
+  updateTable(labels, main, mins, maxs, aggregated);
+  $('dSpan').textContent = labels.length ? labels.length + (aggregated ? ' ช่วง' : ' จุด') : '--';
+}
+
+function redrawLive() {
+  const d = devices[activeId];
+  if (!d) return;
+  setChartSeries(
+    d.history.map(p => new Date(p.t).toLocaleTimeString('th-TH')),
+    d.history.map(p => p.T),
+    [], [], false
+  );
+}
+
+let chartRange = 'live'; // live | daily | monthly
+
+function syncRangeChips() {
+  document.querySelectorAll('#range-chips .chip').forEach(b => b.classList.toggle('chip-on', b.dataset.range === chartRange));
+}
+
+function setChartHint(text) { $('chartHint').textContent = text || ''; }
+
+function gsUrl(action, id, n) {
+  return cfg.cfgGs + (cfg.cfgGs.includes('?') ? '&' : '?') +
+    'action=' + action + '&device=' + encodeURIComponent(id) + '&n=' + n;
+}
+
+function loadChartData(id) {
+  if (chartRange === 'live') {
+    setChartHint('');
+    redrawLive();
+    loadRawHistory(id);
+  } else {
+    loadAggregateHistory(id, chartRange);
+  }
+}
+
+// Backfills the live plot from the sheet so a freshly opened dashboard is not
+// limited to whatever arrived since the page loaded.
+async function loadRawHistory(id) {
+  if (!cfg.cfgGs) { setChartHint('ตั้งค่า Google Sheets /exec URL เพื่อดูข้อมูลย้อนหลัง'); return; }
+  try {
+    const r = await fetch(gsUrl('history', id, 200));
+    const arr = await r.json();
+    if (!Array.isArray(arr) || !arr.length) return;
+    const d = devices[id];
+    if (!d) return;
+    const fromSheet = arr
+      .map(row => ({ t: new Date(row.ts).getTime(), T: +row.temp }))
+      .filter(p => !isNaN(p.t) && !isNaN(p.T));
+    const cutoff = fromSheet.length ? fromSheet[fromSheet.length - 1].t : 0;
+    d.history = fromSheet.concat(d.history.filter(p => p.t > cutoff)).slice(-400);
+    if (activeId === id && chartRange === 'live') { redrawLive(); setChartHint(fromSheet.length + ' จุดจาก Google Sheets'); }
+  } catch (e) {
+    console.warn('history fetch failed', e);
+    if (activeId === id && chartRange === 'live') setChartHint('โหลดข้อมูลย้อนหลังจาก Google Sheets ไม่สำเร็จ');
+  }
+}
+
+// The report sheets store periods as 'yyyy-MM-dd' / 'yyyy-MM' strings, but
+// Google Sheets may coerce them into dates, which serialize as ISO strings.
+function periodKey(value) {
+  const s = String(value);
+  if (/^\d{4}-\d{2}(-\d{2})?$/.test(s)) return s;
+  const d = new Date(s);
+  if (isNaN(d.getTime())) return s;
+  const p = n => String(n).padStart(2, '0');
+  return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate());
+}
+
+function fmtPeriod(value, range) {
+  const key = periodKey(value);
+  const d = new Date(key);
+  if (isNaN(d.getTime())) return key;
+  return range === 'monthly'
+    ? d.toLocaleDateString('th-TH', { year: 'numeric', month: 'short' })
+    : d.toLocaleDateString('th-TH', { month: 'short', day: 'numeric' });
+}
+
+async function loadAggregateHistory(id, range) {
+  if (!cfg.cfgGs) {
+    setChartSeries([], [], [], [], true);
+    setChartHint('ตั้งค่า Google Sheets /exec URL ก่อนจึงจะดูข้อมูลย้อนหลังได้');
+    return;
+  }
+  const action = range === 'monthly' ? 'monthly_history' : 'daily_history';
+  const n = range === 'monthly' ? 24 : 60;
+  setChartHint('กำลังโหลดข้อมูล' + (range === 'monthly' ? 'รายเดือน' : 'รายวัน') + '...');
+  try {
+    const r = await fetch(gsUrl(action, id, n));
+    const arr = await r.json();
+    if (activeId !== id || chartRange !== range) return; // user moved on
+    if (!Array.isArray(arr)) { setChartHint('รูปแบบข้อมูลจาก Google Sheets ไม่ถูกต้อง'); return; }
+    setChartSeries(
+      arr.map(row => fmtPeriod(row.period, range)),
+      arr.map(row => +row.avg_temp),
+      arr.map(row => +row.min_temp),
+      arr.map(row => +row.max_temp),
+      true
+    );
+    setChartHint(arr.length ? arr.length + ' ค่าเฉลี่ยจาก Google Sheets' : 'ยังไม่มีข้อมูลย้อนหลังใน Google Sheets');
+  } catch (e) {
+    console.warn('aggregate history fetch failed', e);
+    if (activeId === id && chartRange === range) setChartHint('โหลดข้อมูลย้อนหลังไม่สำเร็จ');
+  }
+}
+
+document.querySelectorAll('#range-chips .chip').forEach(btn => {
+  btn.addEventListener('click', () => {
+    if (chartRange === btn.dataset.range) return;
+    chartRange = btn.dataset.range;
+    syncRangeChips();
+    if (activeId) loadChartData(activeId);
+  });
+});
+</script>
+
+<script>
+// ===========================================================================
+// 9. Modals
+// ===========================================================================
+function openModal(id) { const m = $(id); m.classList.remove('hidden'); m.classList.add('flex'); }
+function closeModal(id) { const m = $(id); m.classList.add('hidden'); m.classList.remove('flex'); }
+
+function openChartModal(id) {
+  const d = devices[id];
+  if (!d) return;
+  activeId = id;
+  chartRange = 'live';
+  syncRangeChips();
+  $('chart-title').textContent = devAlias(id);
+  updateDetail();
+  openModal('chart-modal');
+  requestAnimationFrame(() => chartT.resize());
+  loadChartData(id);
+}
+
+function closeChartModal() {
+  closeModal('chart-modal');
+  activeId = null;
+}
+
+function openDeviceWeb(id) {
+  const ip = devIp(id);
+  if (!ip) { showToast('ยังไม่มี IP ของอุปกรณ์นี้ — ตั้งค่าได้ในหน้าตั้งค่าอุปกรณ์', 'warn'); return; }
+  window.open('http://' + ip + '/', '_blank', 'noopener');
+}
+
+function updateDetail() {
+  const d = devices[activeId];
+  if (!d) return;
+  const st = statusOf(activeId);
+  $('chart-subtitle').innerHTML = 'โซน: ' + escapeHtml(devZone(activeId)) + ' &bull; ' + escapeHtml(activeId) +
+    ' &bull; <span class="' + STATUS_META[st].text + ' font-bold">' + STATUS_META[st].label + '</span>';
+  $('dTemp').textContent = isNaN(d.temp) ? '--' : d.temp.toFixed(1);
+  $('dLimit').textContent = fmtLimits(activeId);
+  const ip = devIp(activeId);
+  $('dIp').innerHTML = ip
+    ? '<a class="text-brand-600 hover:underline" href="http://' + escapeHtml(ip) + '/" target="_blank" rel="noopener">' + escapeHtml(ip) + '</a>'
+    : '--';
+  $('dRssi').textContent = d.rssi != null ? d.rssi + ' dBm' : '--';
+  $('dFw').textContent = d.fw || '--';
+  $('dLast').textContent = fmtAge(d.lastTs);
+  $('btn-open-device').classList.toggle('hidden', !ip);
+}
+
+// --- System settings -------------------------------------------------------
+function openSettingsModal() {
+  cfgKeys.forEach(k => { $(k).value = cfg[k]; });
+  openModal('settings-modal');
+}
+function closeSettingsModal() { closeModal('settings-modal'); }
+
+function applyPreset(min, max) { $('cfgMin').value = min; $('cfgMax').value = max; }
+
+function saveSettings() {
+  cfgKeys.forEach(k => { cfg[k] = $(k).value.trim(); localStorage.setItem(k, cfg[k]); });
+  closeSettingsModal();
+  if (client) { try { client.end(true); } catch (e) {} client = null; }
+  stopDemo();
+  devices = {};
+  activeId = null;
+  $('device-grid').innerHTML = '';
+  closeChartModal();
+  updateTopicLabels();
+  seedExpected();
+  refreshStaleness();
+  connect();
+  showToast('บันทึกการตั้งค่าแล้ว', 'success');
+}
+
+function updateTopicLabels() {
+  const t = (cfg.cfgBase || 'factory') + '/+/temp/+';
+  $('side-base').textContent = t;
+  $('foot-topic').textContent = t;
+  $('overlay-broker').textContent = cfg.cfgHost ? cfg.cfgHost + ':' + (cfg.cfgPort || 8884) : 'ยังไม่ได้ตั้งค่า broker';
+}
+
+// --- Per-device settings ---------------------------------------------------
+function openDeviceSettingsModal(id) {
+  if (!id || !devices[id]) return;
+  const c = devCfg[id] || {};
+  $('dev-cfg-key').value = id;
+  $('dev-cfg-id').textContent = id;
+  $('dev-cfg-alias').value = c.alias || '';
+  $('dev-cfg-zone').value = c.zone || '';
+  $('dev-cfg-ip').value = c.ip || '';
+  $('dev-cfg-min').value = (c.min === undefined || c.min === '') ? '' : c.min;
+  $('dev-cfg-max').value = (c.max === undefined || c.max === '') ? '' : c.max;
+  $('dev-cfg-default').textContent = defaultMin() + ' ถึง ' + defaultMax() + '°C';
+  $('zone-list').innerHTML = zoneList().map(z => '<option value="' + escapeHtml(z) + '"></option>').join('');
+  openModal('device-settings-modal');
+}
+
+function closeDeviceSettingsModal() { closeModal('device-settings-modal'); }
+
+function saveDeviceSettings() {
+  const id = $('dev-cfg-key').value;
+  if (!id) return;
+  const entry = {};
+  const alias = $('dev-cfg-alias').value.trim();
+  const zone = $('dev-cfg-zone').value.trim();
+  const ip = $('dev-cfg-ip').value.trim();
+  const min = $('dev-cfg-min').value.trim();
+  const max = $('dev-cfg-max').value.trim();
+  if (devCfg[id] && devCfg[id].off) entry.off = true;   // on/off lives in the Tools dialog
+  if (alias) entry.alias = alias;
+  if (zone) entry.zone = zone;
+  if (ip) entry.ip = ip;
+  if (min !== '' && !isNaN(+min)) entry.min = +min;
+  if (max !== '' && !isNaN(+max)) entry.max = +max;
+  if (entry.min !== undefined && entry.max !== undefined && entry.min >= entry.max) {
+    showToast('ค่าต่ำสุดต้องน้อยกว่าค่าสูงสุด', 'error');
+    return;
+  }
+  if (Object.keys(entry).length) devCfg[id] = entry; else delete devCfg[id];
+  saveDevCfg();
+  closeDeviceSettingsModal();
+  renderCard(id);
+  refreshStaleness();
+  if (activeId === id) { $('chart-title').textContent = devAlias(id); updateDetail(); }
+  showToast('บันทึกการตั้งค่า ' + devAlias(id) + ' แล้ว', 'success');
+}
+
+// --- Tools > device on/off -------------------------------------------------
+// Disabling drops a device out of the counts, averages, alerts, and the monthly
+// report. The sensor itself keeps publishing and logging to Sheets.
+function setDeviceEnabled(id, enabled) {
+  if (!devices[id]) return;
+  const entry = devCfg[id] || (devCfg[id] = {});
+  if (enabled) delete entry.off; else entry.off = true;
+  if (!Object.keys(entry).length) delete devCfg[id];
+  saveDevCfg();
+  renderCard(id);
+  refreshStaleness();
+  renderDevicesList();
+}
+
+function toggleDevice(id) {
+  const next = !devEnabled(id);
+  setDeviceEnabled(id, next);
+  showToast((next ? 'เปิดใช้งาน ' : 'ปิดใช้งาน ') + devAlias(id) + ' แล้ว', next ? 'success' : 'warn');
+}
+
+function setAllDevices(enabled) {
+  const ids = Object.keys(devices);
+  if (!ids.length) return;
+  ids.forEach(id => setDeviceEnabled(id, enabled));
+  showToast(enabled ? 'เปิดใช้งานทุกอุปกรณ์แล้ว' : 'ปิดใช้งานทุกอุปกรณ์แล้ว', enabled ? 'success' : 'warn');
+}
+
+function renderDevicesList() {
+  const box = $('devices-list');
+  if (!box || $('devices-modal').classList.contains('hidden')) return;
+  const ids = Object.keys(devices).sort();
+  if (!ids.length) {
+    box.innerHTML = '<p class="py-10 text-center text-sm text-slate-400">ยังไม่ได้รับข้อมูลจากอุปกรณ์</p>';
+    return;
+  }
+  box.innerHTML = ids.map(id => {
+    const st = statusOf(id);
+    const on = devEnabled(id);
+    const m = STATUS_META[st];
+    return '<div class="flex items-center gap-3 py-3">' +
+      '<span class="w-2.5 h-2.5 rounded-full shrink-0 ' + m.bar + '"></span>' +
+      '<div class="min-w-0 flex-1">' +
+        '<div class="text-sm font-bold text-slate-800 dark:text-slate-100 truncate">' + escapeHtml(devAlias(id)) + '</div>' +
+        '<div class="text-[10px] text-slate-500 dark:text-slate-400 truncate">' + escapeHtml(devZone(id)) +
+          ' <span class="font-mono opacity-60">(' + escapeHtml(devName(id)) + ')</span> &bull; ' + m.label + '</div>' +
+      '</div>' +
+      '<span class="text-[10px] font-bold ' + (on ? 'text-brand-600 dark:text-brand-400' : 'text-slate-400') + '">' + (on ? 'เฝ้าระวัง' : 'ปิดอยู่') + '</span>' +
+      '<button type="button" role="switch" aria-checked="' + on + '" data-dev="' + escapeHtml(id) + '" ' +
+        'class="relative w-11 h-6 rounded-full transition-colors shrink-0 ' + (on ? 'bg-brand-500' : 'bg-slate-300 dark:bg-slate-600') + '">' +
+        '<span class="absolute top-0.5 left-0.5 w-5 h-5 rounded-full bg-white shadow transition-transform ' + (on ? 'translate-x-5' : '') + '"></span>' +
+      '</button>' +
+    '</div>';
+  }).join('');
+}
+
+function openDevicesModal() {
+  openModal('devices-modal');
+  renderDevicesList();
+}
+
+function closeDevicesModal() { closeModal('devices-modal'); }
+
+$('devices-list').addEventListener('click', e => {
+  const btn = e.target.closest('[data-dev]');
+  if (btn) toggleDevice(btn.dataset.dev);
+});
+
+document.querySelectorAll('.modal').forEach(m => {
+  m.addEventListener('click', e => { if (e.target === m) closeModal(m.id); });
+});
+document.addEventListener('keydown', e => {
+  if (e.key !== 'Escape') return;
+  if (!$('print-container').classList.contains('open')) {
+    document.querySelectorAll('.modal').forEach(m => { if (!m.classList.contains('hidden')) closeModal(m.id); });
+  } else {
+    closePrintPreview();
+  }
+});
+
+// ===========================================================================
+// 10. MQTT / demo feed
+// ===========================================================================
+let client = null;
+
+function setStatus(text, textClass, dotClass) {
+  const t = $('mqtt-status'), dot = $('mqtt-dot');
+  t.textContent = text;
+  t.className = 'text-[10px] font-bold uppercase tracking-wide ' + textClass;
+  dot.className = 'w-2 h-2 rounded-full ' + dotClass;
+}
+
+function ingest(id, data) {
+  if (!shouldShowDevice(id)) return;
+  if (!devices[id]) devices[id] = blankDevice(id);
+  const d = devices[id];
+  const temp = +data.temp;
+  if (!isNaN(temp)) {
+    d.temp = temp;
+    d.lastTs = Date.now();
+    d.history.push({ t: d.lastTs, T: temp });
+    if (d.history.length > 400) d.history.shift();
+  }
+  if (data.rssi != null) d.rssi = data.rssi;
+  if (data.ip) d.ip = data.ip;
+  if (data.fw) d.fw = data.fw;
+  if (data.mac) d.mac = data.mac;
+  d.link = 'online';
+  if (activeId === id && chartRange === 'live') redrawLive();
+  renderCard(id);
+  if (activeId === id) updateDetail();
+}
+
+// Topics published by the ESP8266 firmware:
+//   factory/{zone}/temp/{name}  ->  {"t":5.50,"ip":"192.168.1.5"}  (or a bare number)
+//   factory/{zone}/ip/{name}    ->  {"name":..,"ip":..,"mac":..,"rssi":..,"fw":..}
+function handleMessage(topic, payload) {
+  const base = cfg.cfgBase || 'factory';
+  const parts = topic.split('/');
+  if (parts[0] !== base || parts.length < 4) return;
+  const kind = parts[2];
+  const id = cleanDeviceId(parts[1] + '/' + parts[3]);
+  if (!id || !shouldShowDevice(id)) return;
+
+  const raw = payload.toString().trim();
+
+  // A retained status/LWT topic carries the bare word online or offline, so it
+  // has to be read before the JSON guard below rejects it.
+  if (kind === 'status') {
+    if (!devices[id]) devices[id] = blankDevice(id);
+    devices[id].link = raw.includes('offline') ? 'offline' : 'online';
+    renderCard(id);
+    return;
+  }
+
+  let data = null;
+  if (raw.startsWith('{')) {
+    try { data = JSON.parse(raw); } catch (e) { console.warn('bad payload from', topic, e); return; }
+  } else if (kind === 'temp') {
+    data = { t: parseFloat(raw) };
+  } else {
+    return;
+  }
+
+  if (kind === 'temp') {
+    const temp = data.temp !== undefined ? data.temp : data.t;
+    if (temp === undefined || isNaN(+temp)) return;
+    ingest(id, { temp, ip: data.ip, rssi: data.rssi, fw: data.fw, mac: data.mac });
+  } else if (kind === 'ip') {
+    // Announcement only — carries no reading, so it must not refresh lastTs.
+    if (!devices[id]) devices[id] = blankDevice(id);
+    const d = devices[id];
+    if (data.ip) d.ip = data.ip;
+    if (data.rssi != null) d.rssi = data.rssi;
+    if (data.fw) d.fw = data.fw;
+    if (data.mac) d.mac = data.mac;
+    renderCard(id);
+    if (activeId === id) updateDetail();
+  }
+}
+
+function connect() {
+  if (demoMode) return;
+  if (!cfg.cfgHost || !cfg.cfgPass) {
+    setStatus('ยังไม่ตั้งค่า', 'text-amber-500', 'bg-amber-500');
+    return;
+  }
+  const url = 'wss://' + cfg.cfgHost + ':' + (cfg.cfgPort || 8884) + '/mqtt';
+  setStatus('Connecting...', 'text-amber-500', 'bg-amber-500 animate-pulse');
+  client = mqtt.connect(url, {
+    username: cfg.cfgUser,
+    password: cfg.cfgPass,
+    clientId: 'dash-' + Math.random().toString(16).slice(2, 10),
+    clean: true,
     keepalive: 60,
     reconnectPeriod: 5000,
     connectTimeout: 10000,
   });
-
-  mqttClient.on('connect', () => {
-    setStatus('Connected', 'text-cyan-400', 'bg-cyan-500 animate-pulse');
-    mqttClient.subscribe(MQTT_CONFIG.topicRoot, { qos: 0 });
+  const base = cfg.cfgBase || 'factory';
+  client.on('connect', () => {
+    setStatus('Connected', 'text-emerald-600', 'bg-emerald-500');
+    client.subscribe(base + '/+/temp/+');
+    client.subscribe(base + '/+/ip/+');
+    client.subscribe(base + '/+/status/+');
+    showToast('เชื่อมต่อ MQTT สำเร็จ', 'success');
   });
-
-  mqttClient.on('error', (err) => {
-    console.error('MQTT Error:', err);
-    setStatus('Error', 'text-red-400', 'bg-red-500');
-  });
-
-  mqttClient.on('offline', () => {
-    setStatus('Offline', 'text-slate-500', 'bg-slate-600');
-  });
-
-  mqttClient.on('reconnect', () => {
-    setStatus('Reconnecting...', 'text-yellow-500', 'bg-yellow-500 animate-pulse');
-  });
-
-  mqttClient.on('message', (topic, message) => {
-    try { handleMessage(topic, message.toString()); }
-    catch(e) { console.error('Message parse error:', e); }
+  client.on('reconnect', () => setStatus('Reconnecting...', 'text-amber-500', 'bg-amber-500 animate-pulse'));
+  client.on('error', e => { setStatus('Error', 'text-red-500', 'bg-red-500'); console.error(e); });
+  client.on('close', () => setStatus('Disconnected', 'text-slate-400', 'bg-slate-400'));
+  client.on('message', (topic, payload) => {
+    try { handleMessage(topic, payload); refreshStaleness(); }
+    catch (e) { console.warn('message handling failed', topic, e); }
   });
 }
 
-function setStatus(text, textClass, dotClass) {
-  document.getElementById('mqtt-status').textContent = text;
-  document.getElementById('mqtt-status').className = `text-xs font-semibold uppercase ${textClass}`;
-  document.getElementById('mqtt-dot').className = `w-2 h-2 rounded-full ${dotClass}`;
-}
+// --- Demo feed: lets the dashboard be explored without a broker -------------
+let demoTimer = null;
+const demoDevices = [
+  { id: 'zone-A/MED-FRIDGE-01', t: 4.5 },
+  { id: 'zone-A/MED-FRIDGE-02', t: 6.8 },
+  { id: 'zone-B/VACCINE-01',    t: 3.2 },
+  { id: 'FREEZER/DEEP-01',      t: -19.5 },
+];
 
-// ============================================================
-// MESSAGE HANDLER
-// Topic patterns:
-//   factory/{zone}/temp/{device_name}  →  payload = "5.50"
-// ============================================================
-function handleMessage(topic, payload) {
-  const parts = topic.split('/');
-  // factory / zone / temp / device_name
-  if (parts.length < 4 || parts[0] !== 'factory') return;
-
-  const zone = parts[1];
-  const type = parts[2];
-  const deviceName = parts[3];
-
-  if (type === 'temp') {
-    let temp, ip = '';
-    const raw = payload.trim();
-    if (raw.startsWith('{')) {
-      try {
-        const data = JSON.parse(raw);
-        temp = data.t !== undefined ? data.t : data.temp;
-        ip = data.ip || '';
-      } catch(e) { return; }
-    } else {
-      temp = parseFloat(raw);
-    }
-    if (temp === undefined || isNaN(temp)) return;
-
-    const key = `${zone}/${deviceName}`;
-    const isNew = !devices[key];
-
-    if (ip) deviceIPs[key] = ip;
-
-    devices[key] = {
-      name: deviceName,
-      zone: zone,
-      temp: temp,
-      lastSeen: Date.now(),
-      pin: (devices[key] && devices[key].pin) || null,
-    };
-
-    if (!zones.has(zone)) {
-      zones.add(zone);
-      renderFilterBar();
-    }
-
-    if (isNew) renderGrid();
-    else updateCard(key);
-
-    updateStats();
-
-  }
-}
-
-// ============================================================
-// CARD RENDERING
-// ============================================================
-function getStatus(dev) {
-  if (Date.now() - dev.lastSeen > STALE_TIMEOUT) return 'stale';
-  const t = dev.temp;
-  if (t < THRESHOLDS.min || t > THRESHOLDS.max) return 'critical';
-  if (t < THRESHOLDS.min + THRESHOLDS.warnMargin || t > THRESHOLDS.max - THRESHOLDS.warnMargin) return 'warning';
-  return 'ok';
-}
-
-function statusIndicator(status) {
-  const map = {
-    ok:       'status-ok',
-    warning:  'status-warn',
-    critical: 'status-crit',
-    stale:    'status-stale'
+function startDemo() {
+  demoMode = true;
+  setStatus('Demo mode', 'text-amber-600', 'bg-amber-500 animate-pulse');
+  // The freezer needs its own limits or it would sit permanently in alarm.
+  const freezer = 'FREEZER/DEEP-01';
+  if (!devCfg[freezer]) { devCfg[freezer] = { min: -25, max: -15 }; saveDevCfg(); }
+  const tick = () => {
+    demoDevices.forEach((dv, i) => {
+      const drift = (Math.random() - 0.5) * 0.6;
+      dv.t = dv.id === freezer ? Math.min(-12, Math.max(-27, dv.t + drift))
+                               : Math.min(11, Math.max(1, dv.t + drift));
+      ingest(dv.id, {
+        temp: +dv.t.toFixed(1),
+        rssi: -50 - Math.round(Math.random() * 25),
+        ip: '192.168.1.' + (10 + i),
+        fw: 'demo',
+      });
+    });
+    refreshStaleness();
   };
-  return map[status] || 'bg-slate-600';
+  tick();
+  demoTimer = setInterval(tick, 3000);
 }
 
-function statusLabel(status) {
-  const map = { ok: 'Normal', warning: 'Warning', critical: 'CRITICAL', stale: 'No Signal' };
-  return map[status] || '?';
+function stopDemo() {
+  demoMode = false;
+  if (demoTimer) { clearInterval(demoTimer); demoTimer = null; }
 }
 
-function tempColor(status) {
-  const map = { ok: 'text-cyan-400', warning: 'text-yellow-400', critical: 'text-red-400', stale: 'text-slate-500' };
-  return map[status] || 'text-slate-400';
+// The overlay doubles as the user gesture that lets the browser play audio.
+function startFromOverlay(mode) {
+  $('startup-overlay').classList.add('hidden');
+  $('startup-overlay').classList.remove('flex');
+  if (mode === 'demo') { startDemo(); return; }
+  if (mode === 'config' || !cfg.cfgHost || !cfg.cfgPass) { openSettingsModal(); return; }
+  connect();
+}
+</script>
+
+<script>
+// ===========================================================================
+// 11. CSV export
+// ===========================================================================
+function csvEscape(v) {
+  const s = (v === null || v === undefined || (typeof v === 'number' && isNaN(v))) ? '' : String(v);
+  return /[",\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
 }
 
-function timeSince(ts) {
-  const s = Math.floor((Date.now() - ts) / 1000);
-  if (s < 5) return 'just now';
-  if (s < 60) return s + 's ago';
-  if (s < 3600) return Math.floor(s/60) + 'm ago';
-  return Math.floor(s/3600) + 'h ago';
+function downloadCSV(filename, rows) {
+  const body = rows.map(r => r.map(csvEscape).join(',')).join('\r\n');
+  // The BOM is what makes Excel open a UTF-8 CSV with Thai text intact.
+  const blob = new Blob(['﻿' + body], { type: 'text/csv;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-function progressWidth(dev) {
-  const age = Date.now() - dev.lastSeen;
-  return Math.max(0, Math.min(100, 100 - (age / STALE_TIMEOUT) * 100));
-}
-
-function progressColor(status) {
-  const map = { ok: 'bg-cyan-500', warning: 'bg-yellow-500', critical: 'bg-red-500', stale: 'bg-slate-700' };
-  return map[status] || 'bg-slate-700';
-}
-
-function escJsString(s) {
-  return String(s)
-    .replace(/\\/g, '\\\\')
-    .replace(/'/g, "\\'")
-    .replace(/\r/g, '\\r')
-    .replace(/\n/g, '\\n');
-}
-
-const cssEscape = (window.CSS && typeof window.CSS.escape === 'function')
-  ? window.CSS.escape.bind(window.CSS)
-  : (value) => String(value).replace(/[^a-zA-Z0-9_-]/g, (ch) => `\\${ch.charCodeAt(0).toString(16)} `);
-
-function createCardHTML(key, dev) {
-  const status = getStatus(dev);
-  const ringClass = status === 'critical' ? 'ring-alert' : '';
-  const keyJs = escJsString(key);
-  return `
-    <div id="card-${cssEscape(key)}" class="glass rounded-2xl p-4 card-enter cursor-pointer hover:border-cyan-500/30 transition-all relative overflow-hidden ${ringClass}" data-zone="${escHtml(dev.zone)}" data-key="${escHtml(key)}" onclick="openIPModal('${keyJs}')">
-      <div class="flex items-start justify-between mb-3">
-        <div class="flex items-center gap-2 min-w-0">
-          <div class="flex-shrink-0 w-2.5 h-2.5 rounded-full ${statusIndicator(status)} mt-1"></div>
-          <div class="min-w-0">
-            <div class="text-sm font-bold truncate">${escHtml(dev.name)}</div>
-            <div class="text-[10px] text-slate-500 font-bold uppercase tracking-wider">${escHtml(dev.zone)}</div>
-          </div>
-        </div>
-        <div class="text-[9px] text-slate-600 font-mono text-right flex-shrink-0">${statusLabel(status)}</div>
-      </div>
-      <div class="text-3xl font-light ${tempColor(status)} tabular-nums mb-2">${status === 'stale' ? '---' : dev.temp.toFixed(1) + '°C'}</div>
-      <div class="flex justify-between items-center text-[10px]">
-        <span class="text-slate-500 tabular-nums el-time">${timeSince(dev.lastSeen)}</span>
-        <span class="text-cyan-600/60 font-mono el-ip">${deviceIPs[key] || ''}</span>
-      </div>
-      <div class="flex justify-between items-center mt-1 text-[10px]">
-        <span class="text-slate-600">2–8°C</span>
-      </div>
-      <div class="flex justify-end mt-2 mb-1">
-        ${deviceIPs[key]
-          ? `<button onclick="event.stopPropagation(); connectDevice('${keyJs}')" class="flex items-center gap-1 bg-cyan-600/20 hover:bg-cyan-600/40 text-cyan-400 border border-cyan-500/30 px-2.5 py-1 rounded-lg text-[10px] font-bold transition-colors" title="${escHtml(deviceIPs[key])}">&#128279; CONNECT</button>`
-          : `<button onclick="event.stopPropagation(); openIPModal('${keyJs}')" class="flex items-center gap-1 bg-slate-700/50 hover:bg-slate-600/50 text-slate-400 border border-slate-600/50 px-2.5 py-1 rounded-lg text-[10px] font-bold transition-colors">&#9881; SET IP</button>`
-        }
-      </div>
-      <div class="absolute bottom-0 left-0 right-0 h-1 bg-slate-800"><div class="h-full ${progressColor(status)} transition-all duration-1000" style="width:${progressWidth(dev)}%"></div></div>
-    </div>`;
-}
-
-function escHtml(s) {
-  const d = document.createElement('div'); d.textContent = s; return d.innerHTML;
-}
-
-function renderGrid() {
-  const grid = document.getElementById('device-grid');
-  const search = (document.getElementById('search-box').value || '').toLowerCase();
-
-  const entries = Object.entries(devices)
-    .filter(([k, d]) => activeFilter === 'ALL' || d.zone === activeFilter)
-    .filter(([k, d]) => !search || d.name.toLowerCase().includes(search) || d.zone.toLowerCase().includes(search) || k.toLowerCase().includes(search))
-    .sort((a, b) => a[1].name.localeCompare(b[1].name));
-
-  grid.innerHTML = entries.map(([k, d]) => createCardHTML(k, d)).join('');
-}
-
-function updateCard(key) {
-  const dev = devices[key];
-  if (!dev) return;
-  const el = document.getElementById('card-' + cssEscape(key));
-  if (!el) { renderGrid(); return; }
-
-  const status = getStatus(dev);
-  // Update temp
-  const valEl = el.querySelector('.tabular-nums');
-  if (valEl) {
-    valEl.textContent = status === 'stale' ? '---' : dev.temp.toFixed(1) + '°C';
-    valEl.className = `text-3xl font-light ${tempColor(status)} tabular-nums mb-2`;
-  }
-  // Update indicator dot
-  const dot = el.querySelector('.rounded-full');
-  if (dot) dot.className = `flex-shrink-0 w-2.5 h-2.5 rounded-full ${statusIndicator(status)} mt-1`;
-  // Update status label
-  const statusEl = el.querySelector('.text-slate-600.font-mono');
-  if (statusEl) statusEl.textContent = statusLabel(status);
-  // Update time
-  const timeEl = el.querySelector('.el-time');
-  if (timeEl) timeEl.textContent = timeSince(dev.lastSeen);
-  // Update IP
-  const ipEl = el.querySelector('.el-ip');
-  if (ipEl) ipEl.textContent = deviceIPs[key] || '';
-  // Progress bar
-  const prog = el.querySelector('.h-full');
-  if (prog) {
-    prog.style.width = progressWidth(dev) + '%';
-    prog.className = `h-full ${progressColor(status)} transition-all duration-1000`;
-  }
-  // Ring alert
-  if (status === 'critical') el.classList.add('ring-alert');
-  else el.classList.remove('ring-alert');
-}
-
-// ============================================================
-// STATS
-// ============================================================
-function updateStats() {
-  let total = 0, ok = 0, warn = 0, crit = 0, stale = 0;
-  for (const dev of Object.values(devices)) {
-    total++;
-    const s = getStatus(dev);
-    if (s === 'ok') ok++;
-    else if (s === 'warning') warn++;
-    else if (s === 'critical') crit++;
-    else stale++;
-  }
-  document.getElementById('stat-total').textContent = total;
-  document.getElementById('stat-ok').textContent = ok;
-  document.getElementById('stat-warn').textContent = warn;
-  document.getElementById('stat-crit').textContent = crit;
-  document.getElementById('stat-stale').textContent = stale;
-
-  const critBox = document.getElementById('stat-crit-box');
-  if (crit > 0) critBox.classList.add('ring-alert');
-  else critBox.classList.remove('ring-alert');
-  renderFilterBar();
-}
-
-// ============================================================
-// FILTER BAR
-// ============================================================
-function renderFilterBar() {
-  const bar = document.getElementById('filter-bar');
-  const totalCount = Object.keys(devices).length;
-  let html = `<button onclick="setFilter('ALL')" class="filter-btn px-4 py-1.5 rounded-xl text-xs font-bold ${activeFilter === 'ALL' ? 'bg-cyan-600/20 text-cyan-400 border border-cyan-500/30' : 'bg-slate-700/50 text-slate-400 border border-transparent hover:bg-slate-700'}" data-zone="ALL">All Zones <span class="ml-1 px-1.5 py-0.5 rounded-md text-[10px] ${activeFilter === 'ALL' ? 'bg-cyan-500/20 text-cyan-300' : 'bg-slate-600/60 text-slate-400'}">${totalCount}</span></button>`;
-  Array.from(zones).sort().forEach(z => {
-    const active = activeFilter === z;
-    const count = Object.values(devices).filter(d => d.zone === z).length;
-    html += `<button onclick="setFilter('${escHtml(z)}')" class="filter-btn px-4 py-1.5 rounded-xl text-xs font-bold ${active ? 'bg-cyan-600/20 text-cyan-400 border border-cyan-500/30' : 'bg-slate-700/50 text-slate-400 border border-transparent hover:bg-slate-700'}" data-zone="${escHtml(z)}">${escHtml(z)} <span class="ml-1 px-1.5 py-0.5 rounded-md text-[10px] ${active ? 'bg-cyan-500/20 text-cyan-300' : 'bg-slate-600/60 text-slate-400'}">${count}</span></button>`;
-  });
-  bar.innerHTML = html;
-}
-
-function setFilter(zone) {
-  activeFilter = zone;
-  renderFilterBar();
-  renderGrid();
-}
-
-
-function saveIP(key, ip) {
-  ip = ip.trim();
-  if (ip) deviceIPs[key] = ip;
-  else delete deviceIPs[key];
-  localStorage.setItem('deviceIPs', JSON.stringify(deviceIPs));
-}
-
-function connectDevice(key) {
-  const ip = (deviceIPs[key] || '').trim();
-  if (!ip) return;
-  window.open('http://' + ip, '_blank');
-}
-
-function openIPModal(key) {
-  ipModalKey = key;
-  const dev = devices[key];
-  document.getElementById('ip-modal-device').textContent = (dev ? dev.name + ' (' + dev.zone + ')' : key);
-  document.getElementById('ip-modal-input').value = deviceIPs[key] || '';
-  const modal = document.getElementById('ip-modal');
-  modal.classList.remove('hidden');
-  modal.classList.add('flex');
-  setTimeout(() => document.getElementById('ip-modal-input').focus(), 100);
-}
-
-function closeIPModal() {
-  const modal = document.getElementById('ip-modal');
-  modal.classList.add('hidden');
-  modal.classList.remove('flex');
-  ipModalKey = null;
-}
-
-function saveDeviceIP() {
-  if (!ipModalKey) return;
-  const ip = document.getElementById('ip-modal-input').value.trim();
-  if (ip) {
-    deviceIPs[ipModalKey] = ip;
-    localStorage.setItem('deviceIPs', JSON.stringify(deviceIPs));
-    window.open('http://' + ip, '_blank');
-  } else {
-    delete deviceIPs[ipModalKey];
-    localStorage.setItem('deviceIPs', JSON.stringify(deviceIPs));
-  }
-  closeIPModal();
-  renderGrid();
-}
-
-// Close modal on backdrop click
-document.addEventListener('click', function(e) {
-  if (e.target.id === 'ip-modal') closeIPModal();
-});
-// Close modal on Escape
-document.addEventListener('keydown', function(e) {
-  if (e.key === 'Escape') closeIPModal();
-});
-
-// ============================================================
-// CLOCK & STALE CHECK
-// ============================================================
-function updateClock() {
-  const now = new Date();
-  document.getElementById('clock').textContent = now.toLocaleTimeString('th-TH', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
-}
-
-function staleCheck() {
-  let changed = false;
-  for (const [key, dev] of Object.entries(devices)) {
-    const wasStale = Date.now() - dev.lastSeen > STALE_TIMEOUT;
-    if (wasStale) {
-      updateCard(key);
-      changed = true;
+function exportCSV() {
+  const ids = Object.keys(devices).sort();
+  if (!ids.length) { showToast('ยังไม่มีข้อมูลให้ส่งออก', 'warn'); return; }
+  const rows = [['device_id', 'name', 'alias', 'zone', 'enabled', 'timestamp', 'temp_c', 'status', 'min_c', 'max_c']];
+  ids.forEach(id => {
+    const d = devices[id];
+    const common = [id, devName(id), devAlias(id), devZone(id), devEnabled(id) ? 'yes' : 'no'];
+    if (d.history.length) {
+      d.history.forEach(p => rows.push(common.concat([new Date(p.t).toISOString(), p.T, '', devMin(id), devMax(id)])));
+    } else {
+      rows.push(common.concat([d.lastTs ? new Date(d.lastTs).toISOString() : '', d.temp, STATUS_META[statusOf(id)].label, devMin(id), devMax(id)]));
     }
-  }
-  if (changed) updateStats();
+  });
+  downloadCSV('cold-chain-' + new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-') + '.csv', rows);
+  showToast('ส่งออก CSV แล้ว (' + (rows.length - 1) + ' แถว)', 'success');
 }
 
-// ============================================================
-// START
-// ============================================================
-function startMonitoring() {
-  document.getElementById('startup-overlay').style.display = 'none';
-  connectMQTT();
-  setInterval(updateClock, 1000);
-  setInterval(staleCheck, 10000);
-  setInterval(() => {
-    // Refresh time labels
-    for (const key of Object.keys(devices)) {
-      const el = document.getElementById('card-' + cssEscape(key));
-      if (el) {
-        const timeEl = el.querySelector('.el-time');
-        if (timeEl) timeEl.textContent = timeSince(devices[key].lastSeen);
-        // Update progress
-        const prog = el.querySelector('.h-full');
-        if (prog) prog.style.width = progressWidth(devices[key]) + '%';
+// ===========================================================================
+// 12. Monthly report + print preview
+// ===========================================================================
+const REPORT_COLORS = ['#0891b2', '#f97316', '#059669', '#8b5cf6', '#e11d48', '#65a30d', '#0ea5e9', '#d97706'];
+let printChart = null;
+
+function openReportModal() {
+  const now = new Date();
+  $('report-month').value = String(now.getMonth() + 1).padStart(2, '0');
+  const years = [];
+  for (let y = now.getFullYear(); y >= now.getFullYear() - 3; y--) years.push(y);
+  $('report-year').innerHTML = years.map(y => '<option value="' + y + '">' + (y + 543) + ' (' + y + ')</option>').join('');
+  const zones = zoneList();
+  $('report-zone').innerHTML = '<option value="ALL">ทั้งหมด (All zones)</option>' +
+    zones.map(z => '<option value="' + escapeHtml(z) + '">' + escapeHtml(z) + '</option>').join('');
+  $('report-note').textContent = cfg.cfgGs
+    ? 'ดึงค่าเฉลี่ยรายวันจาก Google Sheets'
+    : 'ยังไม่ได้ตั้งค่า Google Sheets /exec URL — จะใช้ข้อมูลที่บัฟเฟอร์ไว้ในเบราว์เซอร์เท่านั้น';
+  openModal('report-modal');
+}
+
+function closeReportModal() { closeModal('report-modal'); }
+
+// Daily aggregates rebuilt from the in-browser buffer, used when no Sheets URL
+// is configured (or the sheet has nothing for the selected month).
+function dailyFromLive(id, ym) {
+  const buckets = {};
+  (devices[id] ? devices[id].history : []).forEach(p => {
+    const d = new Date(p.t);
+    const key = d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+    if (!key.startsWith(ym)) return;
+    (buckets[key] || (buckets[key] = [])).push(p);
+  });
+  return Object.keys(buckets).sort().map(key => {
+    const temps = buckets[key].map(p => p.T).filter(v => !isNaN(v));
+    const avg = temps.length ? temps.reduce((x, y) => x + y, 0) / temps.length : NaN;
+    return { period: key, count: temps.length, avg, min: temps.length ? Math.min(...temps) : NaN, max: temps.length ? Math.max(...temps) : NaN };
+  });
+}
+
+async function collectReport(ym, zone) {
+  const ids = Object.keys(devices)
+    .filter(id => devEnabled(id) && (zone === 'ALL' || devZone(id) === zone))
+    .sort();
+  const out = [];
+  for (const id of ids) {
+    let rows = [];
+    if (cfg.cfgGs) {
+      try {
+        const r = await fetch(gsUrl('daily_history', id, 400));
+        const arr = await r.json();
+        if (Array.isArray(arr)) {
+          rows = arr
+            .filter(x => periodKey(x.period).startsWith(ym))
+            .map(x => ({ period: periodKey(x.period), count: +x.count, avg: +x.avg_temp, min: +x.min_temp, max: +x.max_temp }));
+        }
+      } catch (e) {
+        console.warn('report fetch failed for', id, e);
       }
     }
-  }, 5000);
-  updateClock();
+    if (!rows.length) rows = dailyFromLive(id, ym);
+    out.push({ id, zone: devZone(id), alias: devAlias(id), min: devMin(id), max: devMax(id), rows });
+  }
+  return out;
 }
+
+function summarise(entry) {
+  const rows = entry.rows;
+  const avgs = rows.map(r => r.avg).filter(v => !isNaN(v));
+  const maxs = rows.map(r => r.max).filter(v => !isNaN(v));
+  const mins = rows.map(r => r.min).filter(v => !isNaN(v));
+  const mean = a => a.length ? a.reduce((x, y) => x + y, 0) / a.length : NaN;
+  return {
+    days: rows.length,
+    avg: mean(avgs),
+    max: maxs.length ? Math.max(...maxs) : NaN,
+    min: mins.length ? Math.min(...mins) : NaN,
+    breaches: rows.filter(r => (!isNaN(r.min) && r.min < entry.min) || (!isNaN(r.max) && r.max > entry.max)).length,
+  };
+}
+
+function reportSelection() {
+  const ym = $('report-year').value + '-' + $('report-month').value;
+  const zone = $('report-zone').value;
+  const label = new Date(ym + '-01T00:00:00').toLocaleDateString('th-TH', { month: 'long', year: 'numeric' });
+  return { ym, zone, label };
+}
+
+async function previewPrintReport() {
+  const { ym, zone, label } = reportSelection();
+  showToast('กำลังรวบรวมข้อมูลรายงาน...', 'success');
+  const data = await collectReport(ym, zone);
+  if (!data.length) { showToast('ไม่พบอุปกรณ์ในโซนที่เลือก', 'warn'); return; }
+
+  closeReportModal();
+  $('print-meta-info').textContent = 'ประจำเดือน: ' + label + '  |  โซน: ' + (zone === 'ALL' ? 'ทั้งหมด' : zone) +
+    '  |  พิมพ์เมื่อ ' + new Date().toLocaleString('th-TH');
+
+  const periods = Array.from(new Set(data.flatMap(e => e.rows.map(r => r.period)))).sort();
+  const tbody = $('print-table-body');
+  tbody.innerHTML = data.map(entry => {
+    const s = summarise(entry);
+    const num = v => isNaN(v) ? '--' : v.toFixed(1);
+    const rowClass = s.breaches > 0 ? 'bg-red-50' : '';
+    return '<tr class="' + rowClass + '">' +
+      '<td class="border border-slate-400 p-2">' + escapeHtml(entry.alias) +
+        (entry.alias !== devName(entry.id) ? ' <span class="text-slate-500">(' + escapeHtml(devName(entry.id)) + ')</span>' : '') + '</td>' +
+      '<td class="border border-slate-400 p-2 text-center">' + escapeHtml(entry.zone) + '</td>' +
+      '<td class="border border-slate-400 p-2 text-center">' + s.days + '</td>' +
+      '<td class="border border-slate-400 p-2 text-center">' + entry.min + ' ถึง ' + entry.max + '</td>' +
+      '<td class="border border-slate-400 p-2 text-center">' + num(s.avg) + '</td>' +
+      '<td class="border border-slate-400 p-2 text-center">' + num(s.max) + '</td>' +
+      '<td class="border border-slate-400 p-2 text-center">' + num(s.min) + '</td>' +
+      '<td class="border border-slate-400 p-2 text-center ' + (s.breaches ? 'text-red-700 font-bold' : '') + '">' + s.breaches + '</td>' +
+    '</tr>';
+  }).join('');
+
+  if (printChart) { printChart.destroy(); printChart = null; }
+  printChart = new Chart($('printChartCanvas').getContext('2d'), {
+    type: 'line',
+    data: {
+      labels: periods.map(p => p.slice(-2)),
+      datasets: data.map((entry, i) => {
+        const byPeriod = Object.fromEntries(entry.rows.map(r => [r.period, r.avg]));
+        return {
+          label: entry.alias,
+          data: periods.map(p => (byPeriod[p] === undefined || isNaN(byPeriod[p])) ? null : +byPeriod[p].toFixed(2)),
+          borderColor: REPORT_COLORS[i % REPORT_COLORS.length],
+          backgroundColor: REPORT_COLORS[i % REPORT_COLORS.length],
+          borderWidth: 2, pointRadius: 2, tension: .25, spanGaps: true, fill: false,
+        };
+      }),
+    },
+    options: {
+      responsive: true, maintainAspectRatio: false, animation: false,
+      plugins: {
+        legend: { position: 'bottom', labels: { boxWidth: 12, font: { size: 11 }, color: '#334155' } },
+        title: { display: true, text: 'อุณหภูมิเฉลี่ยรายวัน (°C) — ' + label, color: '#0f172a', font: { size: 13, weight: 'bold' } },
+      },
+      scales: {
+        x: { title: { display: true, text: 'วันที่', color: '#475569' }, ticks: { color: '#475569' }, grid: { color: '#e2e8f0' } },
+        y: { ticks: { color: '#475569' }, grid: { color: '#e2e8f0' } },
+      },
+    },
+  });
+
+  $('print-container').classList.add('open');
+}
+
+function closePrintPreview() {
+  $('print-container').classList.remove('open');
+}
+
+async function downloadMonthlyReport() {
+  const { ym, zone, label } = reportSelection();
+  const data = await collectReport(ym, zone);
+  if (!data.length) { showToast('ไม่พบอุปกรณ์ในโซนที่เลือก', 'warn'); return; }
+  const rows = [['device_id', 'alias', 'zone', 'period', 'samples', 'avg_temp', 'min_temp', 'max_temp', 'min_limit', 'max_limit', 'breach']];
+  let count = 0;
+  data.forEach(entry => {
+    entry.rows.forEach(r => {
+      const breach = ((!isNaN(r.min) && r.min < entry.min) || (!isNaN(r.max) && r.max > entry.max)) ? 'YES' : '';
+      rows.push([entry.id, entry.alias, entry.zone, r.period, r.count, r.avg, r.min, r.max, entry.min, entry.max, breach]);
+      count++;
+    });
+  });
+  if (!count) { showToast('ไม่มีข้อมูลในเดือน ' + label, 'warn'); return; }
+  downloadCSV('cold-chain-report-' + ym + (zone === 'ALL' ? '' : '-' + zone.replace(/[^A-Za-z0-9_-]/g, '')) + '.csv', rows);
+  showToast('ดาวน์โหลดรายงาน ' + label + ' แล้ว', 'success');
+  closeReportModal();
+}
+
+// ===========================================================================
+// 13. Boot
+// ===========================================================================
+applyTheme();
+updateTopicLabels();
+seedExpected();
+refreshStaleness();
+setStatus(cfg.cfgHost && cfg.cfgPass ? 'Disconnected' : 'ยังไม่ตั้งค่า',
+          cfg.cfgHost && cfg.cfgPass ? 'text-slate-400' : 'text-amber-500',
+          cfg.cfgHost && cfg.cfgPass ? 'bg-slate-400' : 'bg-amber-500');
 </script>
 </body>
 </html>

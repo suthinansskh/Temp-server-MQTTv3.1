@@ -145,24 +145,27 @@ snprintf(topic, sizeof(topic), "factory/%s/temp/%s", device_zone, device_id);
 
 ### การตั้งค่าใน Dashboard (`dashboard.html`)
 
-```javascript
-const CONFIG = {
-  brokerUrl: 'wss://4bdec66bf5984176a4d9eba86f41c7e9.s1.eu.hivemq.cloud:8884/mqtt',
-  topicRoot: 'factory/#',
-  mqttUser: 'admin',       // หรือ 'dashboard_read' สำหรับ Production
-  mqttPass: 'Admin10700',
-};
+ตั้งค่าได้จากหน้าเว็บโดยตรง ไม่ต้องแก้ไฟล์ — เมนู **ตั้งค่าระบบ (Config)** ที่แถบด้านซ้าย
+ค่าที่กรอกจะถูกเก็บไว้ใน `localStorage` ของเบราว์เซอร์เครื่องนั้น
 
-// การเชื่อมต่อ
-const mqttClient = mqtt.connect(CONFIG.brokerUrl, {
-  username: CONFIG.mqttUser,
-  password: CONFIG.mqttPass,
-  protocol: 'wss',
-  path: '/mqtt',
-  keepalive: 60,
-  reconnectPeriod: 5000,
-});
+| ช่อง | ค่าที่ใช้ |
+| --- | --- |
+| HiveMQ host (WSS) | `4bdec66bf5984176a4d9eba86f41c7e9.s1.eu.hivemq.cloud` |
+| Port | `8884` |
+| Base topic | `factory` — dashboard subscribe `factory/+/temp/+`, `factory/+/ip/+`, `factory/+/status/+` |
+| Username | `admin` หรือ `dashboard_read` สำหรับ Production |
+| Password | รหัสผ่านของ user นั้น (ค่าเริ่มต้นฝังไว้ในไฟล์แล้ว เชื่อมต่อได้ทันที) |
+| Google Sheets /exec URL | ใช้ดึงกราฟย้อนหลังรายวัน/รายเดือน และข้อมูลรายงาน |
+
+สำหรับการติดตั้งหลายเครื่อง สามารถส่งค่าผ่าน URL hash ได้ครั้งเดียว (ระบบจะบันทึกลง
+`localStorage` แล้วลบ hash ทิ้งทันทีเพื่อไม่ให้ค้างในประวัติเบราว์เซอร์):
+
 ```
+dashboard.html#host=xxx.s1.eu.hivemq.cloud&port=8884&user=dashboard_read&pass=...&gs=https://script.google.com/macros/s/.../exec
+```
+
+> แนะนำให้สร้าง user แยกที่มีสิทธิ์ **Subscribe อย่างเดียว** สำหรับ Dashboard
+> เพราะรหัสผ่านจะอยู่ในเบราว์เซอร์ของผู้ใช้ทุกคนที่เปิดหน้านี้
 
 ---
 
@@ -335,8 +338,8 @@ data/config.json
 - [ ] แก้ไข `config.json` — เปลี่ยน `mqtt_server` และ `mqtt_port`
 - [ ] แก้ไข `main.cpp` — เปลี่ยนเป็น `WiFiClientSecure` + Port 8883
 - [ ] แก้ไข `main.cpp` — เปลี่ยน Topic prefix เป็น `factory/`
-- [ ] แก้ไข Dashboard — เปลี่ยน `brokerUrl` เป็น WSS URL
-- [ ] แก้ไข Dashboard — เพิ่ม Username/Password ในการเชื่อมต่อ
+- [ ] ตรวจค่าเริ่มต้นใน `dashboard.html` (`CFG_DEFAULTS`) — host, port 8884, base topic `factory`, user/pass
+- [ ] กรอก Google Sheets `/exec` URL ในหน้า Config เพื่อเปิดใช้กราฟย้อนหลัง/รายงาน
 - [ ] ทดสอบผ่าน HiveMQ Web Client — Publish ข้อมูลและตรวจสอบ Dashboard
 - [ ] ทดสอบด้วย ESP8266 จริง 1 เครื่อง
 - [ ] ทดสอบด้วย ESP8266 ทั้ง 30 เครื่องพร้อมกัน

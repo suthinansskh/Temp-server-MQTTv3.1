@@ -21,7 +21,9 @@
  * - ArduinoOTA for wireless firmware updates
  * - HTTP OTA: auto-check for firmware updates
  * - Web Config: http://<device-ip>/ for settings
- * - Topic: factory/{zone}/temp/{device_name}
+ * - Topics: factory/{zone}/temp/{device_name}    {"t","ip","rssi","fw"} every 10s
+ *           factory/{zone}/status/{device_name}  retained "online"/"offline" (LWT)
+ *           factory/{zone}/ip/{device_name}      announcement from the web UI
  */
 
 // --- PROTOTYPES ---
@@ -30,6 +32,7 @@ void sendToGoogleSheets(float temp);
 void setupOTA();
 void checkHttpOTA();
 int scanSensorPin();
+float readCalibratedTemp();
 void initSensor(int pin);
 void loadConfig();
 void saveConfig();
@@ -49,15 +52,24 @@ char cfg_mqtt_pass[40]   = "Admin10700";
 char cfg_device_name[40] = "MED-FRIDGE-01";
 char cfg_device_zone[20] = "zone-A";
 char cfg_sheets_id[80]   = "AKfycbywcMpt8qnaSsNrstUir05ZpFrSK7UHMLBwg9qUz8mfwH9S-tYfGoDtPCDLhujPfAGeSQ";
+char cfg_temp_offset[10] = "0.0";   // °C added to every reading (probe calibration)
 
 // --- TIMING CONFIG ---
 const unsigned long MQTT_INTERVAL   = 10000;    // 10 seconds — Dashboard real-time
-const unsigned long SHEETS_INTERVAL = 1200000;  // 20 minutes — Google Sheets database
+const unsigned long SHEETS_INTERVAL = 1800000;  // 30 minutes — Google Sheets database
 const unsigned long OTA_CHECK_INTERVAL = 300000; // 5 minutes — HTTP OTA check
 
 // --- HTTP OTA CONFIG ---
 const char* OTA_URL = "http://14.11.0.85/Drug/AutoPrint/IOT/firmware.bin";
-const char* FW_VERSION = "7.1.0";
+const char* OTA_HTTP_USER = "2";
+const char* OTA_HTTP_PASS = "2";
+const char* FW_VERSION = "7.2.0";
+
+// --- GOOGLE SHEETS INGEST KEY ---
+// Leave empty to keep posting without a key. To close the /exec GET endpoint:
+// flash every node with the same value here, then set the matching
+// GET_INGEST_KEY script property in the Apps Script project.
+const char* SHEETS_INGEST_KEY = "";
 
 // --- HARDWARE SETUP ---
 // Pin mapping: D1=5, D2=4, D3=0, D4=2, D5=14, D6=12, D7=13
@@ -68,7 +80,9 @@ const int SCAN_COUNT = 7;
 OneWire* oneWire = nullptr;
 DallasTemperature* sensors = nullptr;
 int activeSensorPin = -1;
-float lastTemp = -127.0;
+float lastTemp = -127.0;      // calibrated — this is what gets published
+float lastTempRaw = -127.0;   // straight off the probe, shown for calibration
+float tempOffset = 0.0;
 bool sensorOk = false;
 
 // --- NETWORK ---
@@ -77,6 +91,7 @@ PubSubClient mqttClient(espClient);
 ESP8266WebServer webServer(80);
 
 char topic[80];
+char statusTopic[80];
 char clientId[30];
 unsigned long lastMqttMsg = 0;
 unsigned long lastSheetsMsg = 0;
@@ -95,6 +110,20 @@ int scanSensorPin() {
   }
   Serial.println("  No sensor found! Defaulting to D2 (GPIO4)");
   return 4;
+}
+
+/**
+ * Reads the probe and applies the calibration offset. Returns NAN when the
+ * sensor does not answer, so callers never have to know the DS18B20 sentinel.
+ */
+float readCalibratedTemp() {
+  sensors->requestTemperatures();
+  float raw = sensors->getTempCByIndex(0);
+  sensorOk = (raw != DEVICE_DISCONNECTED_C);
+  if (!sensorOk) return NAN;
+  lastTempRaw = raw;
+  lastTemp = raw + tempOffset;
+  return lastTemp;
 }
 
 void initSensor(int pin) {
@@ -123,6 +152,7 @@ void loadConfig() {
   readLine(cfg_device_name, sizeof(cfg_device_name));
   readLine(cfg_device_zone, sizeof(cfg_device_zone));
   readLine(cfg_sheets_id, sizeof(cfg_sheets_id));
+  readLine(cfg_temp_offset, sizeof(cfg_temp_offset));  // absent in pre-7.2 files
   f.close();
   Serial.println("Config loaded from LittleFS");
 }
@@ -137,12 +167,16 @@ void saveConfig() {
   f.println(cfg_device_name);
   f.println(cfg_device_zone);
   f.println(cfg_sheets_id);
+  f.println(cfg_temp_offset);
   f.close();
   Serial.println("Config saved to LittleFS");
 }
 
 void applyConfig() {
-  snprintf(topic, 80, "factory/%s/temp/%s", cfg_device_zone, cfg_device_name);
+  snprintf(topic, sizeof(topic), "factory/%s/temp/%s", cfg_device_zone, cfg_device_name);
+  snprintf(statusTopic, sizeof(statusTopic), "factory/%s/status/%s", cfg_device_zone, cfg_device_name);
+  tempOffset = atof(cfg_temp_offset);
+  if (tempOffset < -20.0 || tempOffset > 20.0) tempOffset = 0.0;  // typo guard
   espClient.setInsecure();
   int port = atoi(cfg_mqtt_port);
   if (port <= 0 || port > 65535) port = 8883;
@@ -211,6 +245,9 @@ void handleRoot() {
   else webServer.sendContent(F("---"));
   webServer.sendContent(F("</div><div class='row'><span class='lbl'>Zone</span><span class='val'>"));
   webServer.sendContent(htmlEscape(cfg_device_zone));
+  webServer.sendContent(F("</span></div><div class='row'><span class='lbl'>Raw / Offset</span><span class='val'>"));
+  webServer.sendContent(ok ? (String(lastTempRaw, 2) + " &deg;C / " + (tempOffset >= 0 ? "+" : "") + String(tempOffset, 2))
+                           : String("--- / ") + (tempOffset >= 0 ? "+" : "") + String(tempOffset, 2));
   webServer.sendContent(F("</span></div><div class='row'><span class='lbl'>Sensor</span><span class='val'>"));
   webServer.sendContent(pinLabel + " (GPIO" + String(activeSensorPin) + ")");
   webServer.sendContent(F("</span></div><div class='row'><span class='lbl'>MQTT</span><span class='val'>"));
@@ -229,6 +266,11 @@ void handleRoot() {
   webServer.sendContent(F("<form method='POST' action='/save'><div class='card'><div class='h'>Device</div>"));
   webServer.sendContent(F("<label>Device Name</label><input name='name' value='")); webServer.sendContent(htmlEscape(cfg_device_name)); webServer.sendContent(F("'>"));
   webServer.sendContent(F("<label>Zone</label><input name='zone' value='")); webServer.sendContent(htmlEscape(cfg_device_zone)); webServer.sendContent(F("'>"));
+  webServer.sendContent(F("<label>Temp Offset &deg;C (calibration)</label>"
+                          "<input name='toff' type='number' step='0.01' min='-20' max='20' value='"));
+  webServer.sendContent(htmlEscape(cfg_temp_offset));
+  webServer.sendContent(F("'><div style='font-size:.65rem;color:#64748b;margin-top:4px'>"
+                          "Reference minus Raw. E.g. thermometer 4.00, raw 4.35 &rarr; enter -0.35</div>"));
   webServer.sendContent(F("</div><div class='card'><div class='h'>MQTT Broker</div>"));
   webServer.sendContent(F("<label>Server</label><input name='srv' value='")); webServer.sendContent(htmlEscape(cfg_mqtt_server)); webServer.sendContent(F("'>"));
   webServer.sendContent(F("<div class='g2'><div><label>Port</label><input name='port' value='")); webServer.sendContent(htmlEscape(cfg_mqtt_port)); webServer.sendContent(F("'></div>"));
@@ -260,6 +302,7 @@ void handleSave() {
   if (webServer.hasArg("pass") && webServer.arg("pass").length() > 0)
     strncpy(cfg_mqtt_pass, webServer.arg("pass").c_str(), sizeof(cfg_mqtt_pass) - 1);
   if (webServer.hasArg("sheets")) strncpy(cfg_sheets_id, webServer.arg("sheets").c_str(), sizeof(cfg_sheets_id) - 1);
+  if (webServer.hasArg("toff"))   strncpy(cfg_temp_offset, webServer.arg("toff").c_str(), sizeof(cfg_temp_offset) - 1);
   saveConfig();
   mqttClient.disconnect();
   applyConfig();
@@ -270,16 +313,22 @@ void handleSave() {
 void handleReboot() {
   webServer.send(200, "text/html", "<html><body style='background:#0f172a;color:#f8fafc;font-family:system-ui;text-align:center;padding:60px'>"
     "<h2>Rebooting...</h2><p>Reconnecting in 10s</p><script>setTimeout(()=>location='/',10000)</script></body></html>");
+  // A planned reboot is a clean disconnect, so the Last Will never fires.
+  if (mqttClient.connected()) {
+    mqttClient.publish(statusTopic, "offline", true);
+    mqttClient.disconnect();
+  }
   delay(500);
   ESP.restart();
 }
 
 void handleApi() {
-  char json[256];
+  char json[320];
   snprintf(json, sizeof(json),
-    "{\"temp\":%.1f,\"ok\":%s,\"mqtt\":%s,\"name\":\"%s\",\"zone\":\"%s\","
+    "{\"temp\":%.2f,\"raw\":%.2f,\"offset\":%.2f,\"ok\":%s,\"mqtt\":%s,\"name\":\"%s\",\"zone\":\"%s\","
     "\"pin\":%d,\"ip\":\"%s\",\"rssi\":%d,\"fw\":\"%s\"}",
-    sensorOk ? lastTemp : 0.0, sensorOk ? "true" : "false",
+    sensorOk ? lastTemp : 0.0, sensorOk ? lastTempRaw : 0.0, tempOffset,
+    sensorOk ? "true" : "false",
     mqttClient.connected() ? "true" : "false",
     cfg_device_name, cfg_device_zone, activeSensorPin,
     WiFi.localIP().toString().c_str(), WiFi.RSSI(), FW_VERSION);
@@ -380,6 +429,8 @@ void setupOTA() {
   ArduinoOTA.setPassword("admin");
   ArduinoOTA.onStart([]() {
     Serial.println("OTA: Update starting...");
+    // A clean disconnect suppresses the Last Will, so say goodbye by hand.
+    if (mqttClient.connected()) mqttClient.publish(statusTopic, "offline", true);
     mqttClient.disconnect();
   });
   ArduinoOTA.onEnd([]() {
@@ -407,6 +458,7 @@ void checkHttpOTA() {
   WiFiClient otaClient;
   ESPhttpUpdate.setLedPin(LED_BUILTIN, LOW);
   ESPhttpUpdate.rebootOnUpdate(true);
+  ESPhttpUpdate.setAuthorization(OTA_HTTP_USER, OTA_HTTP_PASS);
 
   t_httpUpdate_return ret = ESPhttpUpdate.update(otaClient, OTA_URL, FW_VERSION);
 
@@ -430,23 +482,36 @@ void sendToGoogleSheets(float temp) {
 
   WiFiClientSecure httpsClient;
   httpsClient.setInsecure();
+  httpsClient.setBufferSizes(512, 512);
 
   HTTPClient http;
+  // GAS Web App redirects from script.google.com -> script.googleusercontent.com
+  // (cross-origin), so we MUST follow redirects loosely or the GET will stop at 302.
+  // The id must be the same "<zone>/<name>" the dashboard asks for, so history
+  // survives a board swap — the old MAC-derived ESP-XXXXXX did not.
   String url = "https://script.google.com/macros/s/" + String(cfg_sheets_id) + "/exec" +
-               "?id=" + String(clientId) +
+               "?id="   + String(cfg_device_zone) + "%2F" + String(cfg_device_name) +
                "&name=" + String(cfg_device_name) +
-               "&temp=" + String(temp) +
-               "&ip=" + WiFi.localIP().toString();
+               "&zone=" + String(cfg_device_zone) +
+               "&temp=" + String(temp, 2) +
+               "&ip="   + WiFi.localIP().toString();
+  if (strlen(SHEETS_INGEST_KEY) > 0) url += "&key=" + String(SHEETS_INGEST_KEY);
 
   Serial.print("Logging to Sheets: ");
   if (http.begin(httpsClient, url)) {
-    http.setFollowRedirects(HTTPC_STRICT_FOLLOW_REDIRECTS);
+    http.setFollowRedirects(HTTPC_FORCE_FOLLOW_REDIRECTS);
+    http.setRedirectLimit(3);
+    http.setTimeout(15000);
     int httpCode = http.GET();
-    if (httpCode > 0)
-      Serial.printf("Done. Code: %d\n", httpCode);
-    else
+    if (httpCode > 0) {
+      String body = http.getString();
+      Serial.printf("Done. Code: %d Body: %s\n", httpCode, body.c_str());
+    } else {
       Serial.printf("Failed. Error: %s\n", http.errorToString(httpCode).c_str());
+    }
     http.end();
+  } else {
+    Serial.println("http.begin() failed");
   }
 }
 
@@ -459,9 +524,13 @@ void reconnect() {
       return;
     }
 
-    if (mqttClient.connect(clientId, cfg_mqtt_user, cfg_mqtt_pass)) {
+    // Retained Last Will: if this node drops off the air without a clean
+    // disconnect, the broker publishes "offline" for us and the dashboard shows
+    // it immediately instead of waiting out the stale timeout.
+    if (mqttClient.connect(clientId, cfg_mqtt_user, cfg_mqtt_pass,
+                           statusTopic, 1, true, "offline")) {
       Serial.println("connected!");
-      mqttClient.subscribe(topic);
+      mqttClient.publish(statusTopic, "online", true);
     } else {
       Serial.print("failed, rc=");
       Serial.print(mqttClient.state());
@@ -485,13 +554,11 @@ void loop() {
   // --- 1. Dashboard Update: publish temp every 10s ---
   if (now - lastMqttMsg > MQTT_INTERVAL) {
     lastMqttMsg = now;
-    sensors->requestTemperatures();
-    float t = sensors->getTempCByIndex(0);
-    sensorOk = (t != DEVICE_DISCONNECTED_C);
-    if (sensorOk) {
-      lastTemp = t;
-      char msg[80];
-      snprintf(msg, sizeof(msg), "{\"t\":%.2f,\"ip\":\"%s\"}", t, WiFi.localIP().toString().c_str());
+    float t = readCalibratedTemp();
+    if (!isnan(t)) {
+      char msg[128];
+      snprintf(msg, sizeof(msg), "{\"t\":%.2f,\"ip\":\"%s\",\"rssi\":%d,\"fw\":\"%s\"}",
+               t, WiFi.localIP().toString().c_str(), WiFi.RSSI(), FW_VERSION);
       mqttClient.publish(topic, msg);
       Serial.printf("MQTT Sent: %s → %s\n", msg, topic);
     } else {
@@ -508,9 +575,8 @@ void loop() {
   // --- 3. Database Update: log to Google Sheets every 20 min ---
   if (now - lastSheetsMsg > SHEETS_INTERVAL || lastSheetsMsg == 0) {
     lastSheetsMsg = now;
-    sensors->requestTemperatures();
-    float t = sensors->getTempCByIndex(0);
-    if (t != DEVICE_DISCONNECTED_C) {
+    float t = readCalibratedTemp();
+    if (!isnan(t)) {
       sendToGoogleSheets(t);
     }
   }

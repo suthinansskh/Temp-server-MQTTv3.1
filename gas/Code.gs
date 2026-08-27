@@ -106,8 +106,19 @@ function flushBufferedDataLog() {
 }
 
 function doGet(e) {
+  // Read-only JSON used by the dashboard charts and monthly report
+  if (e && e.parameter && e.parameter.action) {
+    return handleReadAction_(e.parameter);
+  }
   // If query params contain id & temp, log data from ESP device
   if (e && e.parameter && e.parameter.id && e.parameter.temp) {
+    // Opt-in auth: this stays open until a GET_INGEST_KEY script property is
+    // set, so devices can be reflashed with the key one at a time and only the
+    // last step — setting the property — actually closes the door.
+    var getKey = PropertiesService.getScriptProperties().getProperty("GET_INGEST_KEY") || "";
+    if (getKey && e.parameter.key !== getKey) {
+      return jsonResponse_({ status: "error", message: "Unauthorized" }, 401);
+    }
     var temp = parseFloat(e.parameter.temp);
     if (isNaN(temp) || temp < -50 || temp > 100) {
       return jsonResponse_({ status: "error", message: "Invalid temperature" }, 400);
@@ -125,6 +136,165 @@ function doGet(e) {
   return HtmlService.createHtmlOutputFromFile('dashboard')
     .setTitle('Sisaket Hospital - Cold Chain Monitoring')
     .setXFrameOptionsMode(HtmlService.XFrameOptionsMode.ALLOWALL);
+}
+
+/**
+ * Read-only history API used by the dashboard charts and the monthly report.
+ *
+ *   ?action=history&device=<id>&n=200         -> [{ ts, temp }]                          (DataLog)
+ *   ?action=daily_history&device=<id>&n=60    -> [{ period, count, avg_temp, ... }]      (DailySummary)
+ *   ?action=monthly_history&device=<id>&n=24  -> [{ period, count, avg_temp, ... }]      (MonthlySummary)
+ *   ?action=devices                           -> { devices: [...], serverTime }
+ *
+ * `device` is the dashboard id "<zone>/<name>", which is what the backend writes
+ * into the DeviceID column. Set a READ_API_KEY script property to require
+ * &key=... on these calls; with no property set they stay open, like the
+ * dashboard HTML this same web app serves.
+ */
+function handleReadAction_(p) {
+  var required = PropertiesService.getScriptProperties().getProperty("READ_API_KEY") || "";
+  if (required && p.key !== required) {
+    return jsonResponse_({ status: "error", message: "Unauthorized" }, 401);
+  }
+  var limit = parseInt(p.n, 10);
+  limit = isNaN(limit) ? 200 : Math.min(2000, Math.max(1, limit));
+  try {
+    switch (p.action) {
+      case "history":         return jsonResponse_(readRawHistory_(p.device, limit));
+      case "daily_history":   return jsonResponse_(readSummary_("DailySummary", p.device, limit, false));
+      case "monthly_history": return jsonResponse_(readSummary_("MonthlySummary", p.device, limit, true));
+      case "devices":         return jsonResponse_(fetchLatestReadings());
+      default:
+        return jsonResponse_({ status: "error", message: "Unknown action: " + p.action }, 400);
+    }
+  } catch (err) {
+    return jsonResponse_({ status: "error", message: err.message }, 500);
+  }
+}
+
+/**
+ * One physical sensor can appear in DataLog under more than one DeviceID: the
+ * MAC-derived "ESP-A1B2C3" that older firmware sent, and the "<zone>/<name>"
+ * that the current firmware and the backend bridge send. Rows are graded so a
+ * device that changed id keeps one continuous history:
+ *
+ *   2 = the DeviceID is exactly what was asked for
+ *   1 = the Zone and DeviceName columns rebuild the asked-for "<zone>/<name>"
+ *   0 = only the bare name matches (could be the same name in another zone)
+ *
+ * Grades 2 and 1 are merged; grade 0 is a fallback used only when nothing else
+ * matched at all.
+ */
+function deviceMatchGrade_(query, id, name, zone) {
+  var q = String(query || "").trim();
+  if (!q) return 2;
+  if (String(id || "") === q) return 2;
+  if (zone && (String(zone) + "/" + String(name || "")) === q) return 1;
+  var slash = q.indexOf("/");
+  var qName = slash >= 0 ? q.slice(slash + 1) : q;
+  if (qName && (String(name || "") === qName || String(id || "") === qName)) return 0;
+  return -1;
+}
+
+function toIsoString_(value) {
+  var d = (value instanceof Date) ? value : new Date(value);
+  return isNaN(d.getTime()) ? String(value) : d.toISOString();
+}
+
+function formatPeriod_(value, monthly) {
+  if (value instanceof Date) {
+    return Utilities.formatDate(value, Session.getScriptTimeZone(), monthly ? "yyyy-MM" : "yyyy-MM-dd");
+  }
+  return String(value);
+}
+
+/** Raw readings for one device, oldest first, capped at `limit` rows. */
+function readRawHistory_(device, limit) {
+  var ss = SpreadsheetApp.openById(SPREADSHEET_ID);
+  var log = ss.getSheetByName("DataLog");
+  if (!log || log.getLastRow() < 2) return [];
+
+  var data = log.getDataRange().getValues();
+  var primary = [], fallback = [];
+  for (var i = 1; i < data.length; i++) {
+    var temp = parseFloat(data[i][2]);
+    if (isNaN(temp)) continue;
+    var grade = deviceMatchGrade_(device, data[i][1], data[i][3], data[i][4]);
+    if (grade < 0) continue;
+    var row = { ts: toIsoString_(data[i][0]), temp: temp };
+    if (grade > 0) primary.push(row); else fallback.push(row);
+  }
+  var rows = primary.length ? primary : fallback;
+  // Merging two DeviceIDs interleaves their rows, so sort before trimming.
+  rows.sort(function (a, b) { return a.ts < b.ts ? -1 : (a.ts > b.ts ? 1 : 0); });
+  return rows.slice(-limit);
+}
+
+/**
+ * Daily or monthly aggregates for one device, oldest first.
+ * Both summary sheets share the first nine columns:
+ *   Period | DeviceID | DeviceName | Zone | Min | Max | Avg | Readings | Breaches
+ */
+function readSummary_(sheetName, device, limit, monthly) {
+  var ss = SpreadsheetApp.openById(SPREADSHEET_ID);
+  var sheet = ss.getSheetByName(sheetName);
+  if (!sheet || sheet.getLastRow() < 2) return [];
+
+  var data = sheet.getDataRange().getValues();
+  var primary = [], fallback = [];
+  for (var i = 1; i < data.length; i++) {
+    var avg = parseFloat(data[i][6]);
+    if (isNaN(avg)) continue;
+    var grade = deviceMatchGrade_(device, data[i][1], data[i][2], data[i][3]);
+    if (grade < 0) continue;
+    var row = {
+      period: formatPeriod_(data[i][0], monthly),
+      count: parseInt(data[i][7], 10) || 0,
+      avg: avg,
+      min: parseFloat(data[i][4]),
+      max: parseFloat(data[i][5]),
+      breaches: parseInt(data[i][8], 10) || 0
+    };
+    if (grade > 0) primary.push(row); else fallback.push(row);
+  }
+  return mergePeriods_(primary.length ? primary : fallback).slice(-limit);
+}
+
+/**
+ * On the day a device's DeviceID changes there are two summary rows for the
+ * same period, one per id. Fold them into a single point: the average is
+ * weighted by how many readings each row covered, min/max take the outer edge.
+ */
+function mergePeriods_(rows) {
+  var byPeriod = {};
+  var order = [];
+  for (var i = 0; i < rows.length; i++) {
+    var r = rows[i];
+    var acc = byPeriod[r.period];
+    if (!acc) {
+      acc = byPeriod[r.period] = { period: r.period, count: 0, weight: 0, sum: 0, min: NaN, max: NaN, breaches: 0 };
+      order.push(r.period);
+    }
+    var weight = r.count > 0 ? r.count : 1;
+    acc.count += r.count;
+    acc.weight += weight;
+    acc.sum += r.avg * weight;
+    if (!isNaN(r.min)) acc.min = isNaN(acc.min) ? r.min : Math.min(acc.min, r.min);
+    if (!isNaN(r.max)) acc.max = isNaN(acc.max) ? r.max : Math.max(acc.max, r.max);
+    acc.breaches += r.breaches;
+  }
+  order.sort();
+  return order.map(function (period) {
+    var acc = byPeriod[period];
+    return {
+      period: acc.period,
+      count: acc.count,
+      avg_temp: acc.weight ? acc.sum / acc.weight : NaN,
+      min_temp: acc.min,
+      max_temp: acc.max,
+      breaches: acc.breaches
+    };
+  });
 }
 
 /**
