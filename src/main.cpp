@@ -278,10 +278,14 @@ void handleRoot() {
   webServer.sendContent(F("<label>Password</label><input type='password' name='pass' placeholder='unchanged'>"));
   webServer.sendContent(F("</div><div class='card'><div class='h'>Google Sheets</div>"));
   webServer.sendContent(F("<label>Script ID</label><input name='sheets' value='")); webServer.sendContent(htmlEscape(cfg_sheets_id)); webServer.sendContent(F("'>"));
+  webServer.sendContent(F("</div><div class='card'><div class='h'>Firmware Update</div>"));
+  webServer.sendContent(F("<label>Firmware URL (.bin)</label><input name='ota' value='")); webServer.sendContent(htmlEscape(cfg_ota_url)); webServer.sendContent(F("'>"));
+  webServer.sendContent(F("<div class='row' style='margin-top:6px'><span class='lbl'>Current Version</span><span class='val'>")); webServer.sendContent(FW_VERSION); webServer.sendContent(F("</span></div>"));
   webServer.sendContent(F("</div><button type='submit' class='btn btn-s'>Save &amp; Apply</button></form>"));
+  // Actions card
   webServer.sendContent(F("<div class='card'><div class='h'>Actions</div>"
     "<form method='POST' action='/update'><button type='submit' class='btn btn-s' "
-    "onclick=\"return confirm('Update firmware from server?')\">Update Firmware</button></form>"
+    "onclick=\"return confirm('Flash firmware now?')\">&#128640; Flash Firmware Now</button></form>"
     "<form method='POST' action='/sendip'><button type='submit' class='btn btn-s' "
     "style='background:linear-gradient(135deg,#3b82f6,#8b5cf6);margin-top:8px' "
     "onclick=\"return confirm('Send IP via MQTT?')\">Send IP via MQTT</button></form>"
@@ -453,14 +457,15 @@ void setupOTA() {
 
 void checkHttpOTA() {
   if (WiFi.status() != WL_CONNECTED) return;
+  if (strlen(cfg_ota_url) == 0) { Serial.println("HTTP OTA: No URL configured"); return; }
 
-  Serial.printf("HTTP OTA: Checking %s ...\n", OTA_URL);
+  Serial.printf("HTTP OTA: Checking %s ...\n", cfg_ota_url);
   WiFiClient otaClient;
   ESPhttpUpdate.setLedPin(LED_BUILTIN, LOW);
   ESPhttpUpdate.rebootOnUpdate(true);
   ESPhttpUpdate.setAuthorization(OTA_HTTP_USER, OTA_HTTP_PASS);
 
-  t_httpUpdate_return ret = ESPhttpUpdate.update(otaClient, OTA_URL, FW_VERSION);
+  t_httpUpdate_return ret = ESPhttpUpdate.update(otaClient, cfg_ota_url, FW_VERSION);
 
   switch (ret) {
     case HTTP_UPDATE_FAILED:
