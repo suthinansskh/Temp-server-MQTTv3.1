@@ -50,8 +50,19 @@
 | User            | Username         | Permission     | Topic Filter           | ใช้งานโดย           |
 |----------------|------------------|---------------|------------------------|---------------------|
 | Dashboard      | `dashboard_read` | Subscribe Only | `factory/#`           | Web Dashboard       |
-| ESP8266 Devices | `esp_publish`   | Publish Only   | `factory/+/temp/+`    | ESP8266 ทั้ง 30 เครื่อง |
+| ESP8266 Devices | `esp_publish`   | Publish Only   | `factory/#`           | ESP8266 ทั้ง 30 เครื่อง |
 | Admin/Debug    | `admin`          | Publish & Subscribe | `factory/#`     | การทดสอบ / Debug    |
+
+> **สำคัญ** ตั้งแต่ firmware 7.2.0 อุปกรณ์ publish 3 topic ไม่ใช่แค่ temp เดียว
+> ถ้าจำกัดสิทธิ์ `esp_publish` ไว้แค่ `factory/+/temp/+` ตามคู่มือเดิม **อุปกรณ์จะเชื่อมต่อไม่ได้**
+> เพราะ Last Will ชี้ไปที่ topic ที่ไม่มีสิทธิ์ (broker ปฏิเสธตั้งแต่ CONNECT)
+> ถ้าต้องการจำกัดสิทธิ์แบบละเอียดแทน `factory/#` ให้ใส่ทั้ง 3 filter นี้:
+>
+> | Topic Filter | ใช้ทำอะไร |
+> |---|---|
+> | `factory/+/temp/+` | ค่าอุณหภูมิ ทุก 10 วินาที |
+> | `factory/+/status/+` | Last Will + สถานะ online/offline (retained) |
+> | `factory/+/ip/+` | ประกาศ IP/MAC/RSSI จากปุ่มในหน้าเว็บอุปกรณ์ |
 
 ### การตั้งค่า Topic Permissions
 
@@ -188,32 +199,32 @@ factory/
 │   └── temp/
 │       ├── ESP-21
 │       └── ...
-└── devices/
-    └── {device_id}/
-        └── status    → สถานะ online/offline (JSON)
+└── {zone}/
+    ├── temp/{device_name}    → ค่าอุณหภูมิ (JSON) ทุก 10 วินาที
+    ├── status/{device_name}  → online / offline (retained, เป็น Last Will)
+    └── ip/{device_name}      → ประกาศ IP/MAC จากปุ่มในหน้าเว็บอุปกรณ์
 ```
 
 ### ตัวอย่าง Payload
 
-**Temperature Data:**
+**Temperature Data** — publish ทุก 10 วินาที (firmware 7.2.0 ขึ้นไป):
 ```
-Topic:   factory/zone-A/temp/ESP-01
-Payload: 5.5
+Topic:   factory/zone-A/temp/MED-FRIDGE-01
+Payload: {"t":4.52,"ip":"192.168.1.50","rssi":-63,"fw":"7.2.0"}
+```
+> แดชบอร์ดยังอ่าน payload แบบตัวเลขล้วน (`5.5`) ของเฟิร์มแวร์รุ่นเก่าได้ด้วย
+
+**Device Status** — retained, ตั้งเป็น Last Will ตอน CONNECT:
+```
+Topic:   factory/zone-A/status/MED-FRIDGE-01
+Payload: online          ← publish เองเมื่อต่อสำเร็จ
+         offline         ← broker publish ให้เมื่อสายหลุด, หรืออุปกรณ์ publish เองก่อน reboot/OTA
 ```
 
-**Device Status (JSON):**
+**IP Announcement** — เมื่อกดปุ่ม "Send IP via MQTT" ในหน้าเว็บอุปกรณ์:
 ```
-Topic:   factory/devices/ESP-01/status
-Payload: {
-  "status": "online",
-  "online": true,
-  "ip": "192.168.1.101",
-  "name": "ตู้เย็นห้อง A1",
-  "zone": "zone-A",
-  "rssi": -45,
-  "uptime_s": 86400,
-  "fw_version": "6.0.0"
-}
+Topic:   factory/zone-A/ip/MED-FRIDGE-01
+Payload: {"name":"MED-FRIDGE-01","ip":"192.168.1.50","mac":"A1:B2:...","rssi":-63,"fw":"7.2.0"}
 ```
 
 ---
@@ -315,8 +326,9 @@ build_flags =
 
 ```
 User: esp_publish
-  Topic: factory/+/temp/+     → Publish Only
-  Topic: factory/devices/+/status → Publish Only
+  Topic: factory/+/temp/+      → Publish Only
+  Topic: factory/+/status/+    → Publish Only   (ต้องมี ไม่งั้น Last Will ทำให้ CONNECT ถูกปฏิเสธ)
+  Topic: factory/+/ip/+        → Publish Only
 
 User: dashboard_read
   Topic: factory/#             → Subscribe Only

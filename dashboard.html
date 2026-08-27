@@ -15,7 +15,9 @@
 <script>
   // Applied before first paint so a dark-mode reload never flashes white.
   (function () {
-    var pref = localStorage.getItem('themePref');
+    // Keys are namespaced (see NS below) so another dashboard served from the
+    // same origin cannot hand us its settings.
+    var pref = localStorage.getItem('coldchain.themePref');
     if (!['auto', 'light', 'dark'].includes(pref)) pref = 'auto';
     var dark = pref === 'dark' || (pref === 'auto' && matchMedia('(prefers-color-scheme: dark)').matches);
     document.documentElement.classList.toggle('dark', dark);
@@ -635,6 +637,15 @@ function escapeHtml(value) {
 // ===========================================================================
 const cfgKeys = ['cfgHost','cfgPort','cfgUser','cfgPass','cfgBase','cfgStale','cfgGs','cfgDevs','cfgMin','cfgMax','cfgWarn'];
 
+// localStorage is shared by every page on an origin. Another climate dashboard
+// served from the same folder uses the same key names, and its settings — a
+// "room" base topic, 20-30°C limits — would silently become ours. Namespacing
+// keeps the two apart; the one exception is the legacy `deviceIPs` key, which
+// belonged to this dashboard's own earlier version.
+const NS = 'coldchain.';
+function lsGet(key) { try { return localStorage.getItem(NS + key); } catch (e) { return null; } }
+function lsSet(key, value) { try { localStorage.setItem(NS + key, value); } catch (e) { /* private mode */ } }
+
 // Shipped defaults point at the hospital cluster so the dashboard connects with
 // no setup. They are only defaults: whatever is typed in the Config dialog (or
 // passed through the #hash bootstrap) is stored in localStorage and wins.
@@ -667,13 +678,13 @@ const cfg = {};
   location.hash.slice(1).split('&').forEach(pair => {
     const [k, v] = pair.split('=');
     const key = map[k];
-    if (key && v !== undefined) { localStorage.setItem(key, decodeURIComponent(v)); touched = true; }
+    if (key && v !== undefined) { lsSet(key, decodeURIComponent(v)); touched = true; }
   });
   if (touched) history.replaceState(null, '', location.pathname + location.search);
 })();
 
 cfgKeys.forEach(k => {
-  const saved = localStorage.getItem(k);
+  const saved = lsGet(k);
   $(k).value = (saved !== null) ? saved : CFG_DEFAULTS[k];
   cfg[k] = $(k).value.trim();
 });
@@ -688,7 +699,7 @@ function warnMargin()  { const v = parseFloat(cfg.cfgWarn); return isNaN(v) ? 0.
 // 2. Per-device overrides: { id: { alias, zone, ip, min, max, off } }
 // ===========================================================================
 let devCfg = {};
-try { devCfg = JSON.parse(localStorage.getItem('devCfg') || '{}') || {}; }
+try { devCfg = JSON.parse(lsGet('devCfg') || '{}') || {}; }
 catch (e) { console.warn('bad devCfg', e); devCfg = {}; }
 
 // The previous dashboard kept manually typed IPs under their own storage key.
@@ -702,10 +713,10 @@ catch (e) { console.warn('bad devCfg', e); devCfg = {}; }
     const entry = devCfg[id] || (devCfg[id] = {});
     if (!entry.ip) entry.ip = String(legacy[id]);
   });
-  localStorage.setItem('devCfg', JSON.stringify(devCfg));
+  lsSet('devCfg', JSON.stringify(devCfg));
 })();
 
-function saveDevCfg() { localStorage.setItem('devCfg', JSON.stringify(devCfg)); }
+function saveDevCfg() { lsSet('devCfg', JSON.stringify(devCfg)); }
 
 // A device id is "<zone>/<name>" — exactly the key the backend writes into the
 // DataLog sheet, so one string works for both MQTT and Google Sheets lookups.
@@ -734,7 +745,7 @@ function devMax(id) { const c = devCfg[id]; return (c && c.max !== undefined && 
 const THEME_ORDER = ['auto', 'light', 'dark'];
 const THEME_TH = { auto: 'อัตโนมัติ', light: 'สว่าง', dark: 'มืด' };
 const THEME_ICON = { auto: 'fa-circle-half-stroke', light: 'fa-sun', dark: 'fa-moon' };
-let themePref = localStorage.getItem('themePref');
+let themePref = lsGet('themePref');
 if (!THEME_ORDER.includes(themePref)) themePref = 'auto';
 
 function isDark() { return document.documentElement.classList.contains('dark'); }
@@ -749,7 +760,7 @@ function applyTheme() {
 
 function cycleTheme() {
   themePref = THEME_ORDER[(THEME_ORDER.indexOf(themePref) + 1) % THEME_ORDER.length];
-  localStorage.setItem('themePref', themePref);
+  lsSet('themePref', themePref);
   applyTheme();
 }
 
@@ -1552,7 +1563,7 @@ function closeSettingsModal() { closeModal('settings-modal'); }
 function applyPreset(min, max) { $('cfgMin').value = min; $('cfgMax').value = max; }
 
 function saveSettings() {
-  cfgKeys.forEach(k => { cfg[k] = $(k).value.trim(); localStorage.setItem(k, cfg[k]); });
+  cfgKeys.forEach(k => { cfg[k] = $(k).value.trim(); lsSet(k, cfg[k]); });
   applyBaseTopic();
   closeSettingsModal();
   if (client) { try { client.end(true); } catch (e) {} client = null; }
@@ -1582,7 +1593,7 @@ function applyBaseTopic() {
   const clean = first || 'factory';
   if (clean !== cfg.cfgBase) {
     cfg.cfgBase = clean;
-    localStorage.setItem('cfgBase', clean);
+    lsSet('cfgBase', clean);
     $('cfgBase').value = clean;
   }
 }
