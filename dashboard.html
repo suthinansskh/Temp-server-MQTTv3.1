@@ -195,7 +195,7 @@
         <i class="fa-solid fa-microchip text-sm"></i>
       </div>
       <div class="overflow-hidden">
-        <p class="text-xs font-bold text-slate-700 dark:text-slate-200 truncate">Base topic</p>
+        <p class="text-xs font-bold text-slate-700 dark:text-slate-200 truncate">Topic ที่รับ</p>
         <p class="text-[9px] text-brand-600 dark:text-brand-400 font-mono truncate" id="side-base">factory/+/temp/+</p>
       </div>
     </div>
@@ -412,7 +412,7 @@
       </div>
       <div class="grid grid-cols-3 gap-3">
         <div><label class="lbl" for="cfgPort">Port</label><input id="cfgPort" class="field tabular-nums" value="8884" /></div>
-        <div><label class="lbl" for="cfgBase">Base topic</label><input id="cfgBase" class="field font-mono" value="factory" /></div>
+        <div><label class="lbl" for="cfgBase">Base topic</label><input id="cfgBase" class="field font-mono" value="factory" placeholder="factory" title="ใส่เฉพาะคำแรกของ topic เช่น factory (ไม่ต้องใส่ /+/temp/+)" /></div>
         <div><label class="lbl" for="cfgStale">Stale (วินาที)</label><input id="cfgStale" class="field tabular-nums" value="120" /></div>
       </div>
       <div class="grid grid-cols-2 gap-3">
@@ -1553,6 +1553,7 @@ function applyPreset(min, max) { $('cfgMin').value = min; $('cfgMax').value = ma
 
 function saveSettings() {
   cfgKeys.forEach(k => { cfg[k] = $(k).value.trim(); localStorage.setItem(k, cfg[k]); });
+  applyBaseTopic();
   closeSettingsModal();
   if (client) { try { client.end(true); } catch (e) {} client = null; }
   stopDemo();
@@ -1565,6 +1566,25 @@ function saveSettings() {
   refreshStaleness();
   connect();
   showToast('บันทึกการตั้งค่าแล้ว', 'success');
+}
+
+/**
+ * The sidebar and footer show the full subscription pattern, so people paste
+ * "factory/+/temp/+" back into a box that wants just "factory" — which would
+ * silently subscribe to factory/+/temp/+/+/temp/+ and match nothing. Keep only
+ * the first real segment, whatever was typed.
+ */
+function applyBaseTopic() {
+  const first = String(cfg.cfgBase || '')
+    .split('/')
+    .map(s => s.trim())
+    .filter(s => s && s !== '+' && s !== '#')[0];
+  const clean = first || 'factory';
+  if (clean !== cfg.cfgBase) {
+    cfg.cfgBase = clean;
+    localStorage.setItem('cfgBase', clean);
+    $('cfgBase').value = clean;
+  }
 }
 
 function updateTopicLabels() {
@@ -2078,6 +2098,7 @@ async function downloadMonthlyReport() {
 // 13. Boot
 // ===========================================================================
 applyTheme();
+applyBaseTopic();   // repairs a value saved before this guard existed
 updateTopicLabels();
 seedExpected();
 refreshStaleness();
