@@ -53,6 +53,7 @@ char cfg_device_name[40] = "MED-FRIDGE-01";
 char cfg_device_zone[20] = "zone-A";
 char cfg_sheets_id[80]   = "AKfycbywcMpt8qnaSsNrstUir05ZpFrSK7UHMLBwg9qUz8mfwH9S-tYfGoDtPCDLhujPfAGeSQ";
 char cfg_temp_offset[10] = "0.0";   // °C added to every reading (probe calibration)
+char cfg_ota_url[120]    = "http://14.11.0.85/Drug/AutoPrint/IOT/firmware.bin";
 
 // --- TIMING CONFIG ---
 const unsigned long MQTT_INTERVAL   = 10000;    // 10 seconds — Dashboard real-time
@@ -60,10 +61,43 @@ const unsigned long SHEETS_INTERVAL = 1800000;  // 30 minutes — Google Sheets 
 const unsigned long OTA_CHECK_INTERVAL = 300000; // 5 minutes — HTTP OTA check
 
 // --- HTTP OTA CONFIG ---
-const char* OTA_URL = "http://14.11.0.85/Drug/AutoPrint/IOT/firmware.bin";
+// The .bin URL itself lives in cfg_ota_url so it can be changed from the web UI.
 const char* OTA_HTTP_USER = "2";
 const char* OTA_HTTP_PASS = "2";
 const char* FW_VERSION = "7.2.0";
+
+// --- CONFIG PORTAL (WiFiManager) ---
+// The portal answers on http://192.168.4.1 to anyone in radio range. With this
+// empty the access point is OPEN; set 8+ characters and the same value on every
+// node, then print it on the deployment sheet. WPA2 is the only thing standing
+// between a passerby and the WiFi settings of a vaccine fridge.
+const char* PORTAL_AP_PASSWORD = "";
+
+// Injected after WiFiManager's own stylesheet, so these rules win. Same visual
+// language as the device's config page: slate ground, cyan-to-blue accent.
+const char PORTAL_CSS[] PROGMEM =
+  "<style>"
+  "body{background:#0f172a;color:#f8fafc;font-family:system-ui,sans-serif;padding:18px 12px}"
+  ".wrap{max-width:420px;min-width:0;width:100%;text-align:left}"
+  "h1{font-size:1.35rem;font-weight:700;background:linear-gradient(135deg,#22d3ee,#3b82f6);"
+  "-webkit-background-clip:text;-webkit-text-fill-color:transparent;margin:4px 0 2px}"
+  "h3{font-size:.78rem;font-weight:500;color:#64748b;margin:0 0 18px}"
+  "label{display:block;font-size:.65rem;font-weight:600;color:#64748b;"
+  "text-transform:uppercase;letter-spacing:.05em;margin:12px 0 4px}"
+  "input{background:#0f172a;border:1px solid #334155;border-radius:10px;color:#f1f5f9;"
+  "padding:10px;font-size:.9rem;width:100%;box-sizing:border-box}"
+  "input:focus{border-color:#22d3ee;outline:none}"
+  "button{background:linear-gradient(135deg,#22d3ee,#06b6d4);color:#0f172a;border:0;"
+  "border-radius:12px;padding:12px;font-size:.85rem;font-weight:700;line-height:1.4;"
+  "cursor:pointer;width:100%}"
+  "button.D{background:#1e293b;color:#f87171;border:1px solid #7f1d1d}"
+  "a{color:#22d3ee;font-weight:600;text-decoration:none}"
+  "a:hover{color:#67e8f9;text-decoration:underline}"
+  "hr{border:0;border-top:1px solid rgba(255,255,255,.08);margin:18px 0}"
+  ".msg{background:rgba(30,41,59,.7);border:1px solid rgba(255,255,255,.08);"
+  "border-left:4px solid #22d3ee;border-radius:12px;padding:14px;color:#cbd5e1;font-size:.85rem}"
+  ".q{filter:invert(1) opacity(.55)}"
+  "</style>";
 
 // --- GOOGLE SHEETS INGEST KEY ---
 // Leave empty to keep posting without a key. To close the /exec GET endpoint:
@@ -119,8 +153,20 @@ int scanSensorPin() {
 float readCalibratedTemp() {
   sensors->requestTemperatures();
   float raw = sensors->getTempCByIndex(0);
-  sensorOk = (raw != DEVICE_DISCONNECTED_C);
-  if (!sensorOk) return NAN;
+
+  // 85.00 is the DS18B20 power-on reset value, not a reading: it appears when
+  // the conversion never completed (bad wiring, brown-out, parasite power). It
+  // reached the sheet often enough to wreck whole days of averages, so treat it
+  // as a failed read and let the next cycle try again. Anything outside the
+  // probe's own range is rejected the same way.
+  bool bogus = (raw == DEVICE_DISCONNECTED_C) ||
+               (fabs(raw - 85.0) < 0.01) ||
+               (raw < -55.0) || (raw > 80.0);
+  sensorOk = !bogus;
+  if (bogus) {
+    Serial.printf("Sensor read rejected: %.2f\n", raw);
+    return NAN;
+  }
   lastTempRaw = raw;
   lastTemp = raw + tempOffset;
   return lastTemp;
@@ -153,6 +199,7 @@ void loadConfig() {
   readLine(cfg_device_zone, sizeof(cfg_device_zone));
   readLine(cfg_sheets_id, sizeof(cfg_sheets_id));
   readLine(cfg_temp_offset, sizeof(cfg_temp_offset));  // absent in pre-7.2 files
+  readLine(cfg_ota_url, sizeof(cfg_ota_url));          // absent in pre-7.2 files
   f.close();
   Serial.println("Config loaded from LittleFS");
 }
@@ -168,6 +215,7 @@ void saveConfig() {
   f.println(cfg_device_zone);
   f.println(cfg_sheets_id);
   f.println(cfg_temp_offset);
+  f.println(cfg_ota_url);
   f.close();
   Serial.println("Config saved to LittleFS");
 }
@@ -307,6 +355,7 @@ void handleSave() {
     strncpy(cfg_mqtt_pass, webServer.arg("pass").c_str(), sizeof(cfg_mqtt_pass) - 1);
   if (webServer.hasArg("sheets")) strncpy(cfg_sheets_id, webServer.arg("sheets").c_str(), sizeof(cfg_sheets_id) - 1);
   if (webServer.hasArg("toff"))   strncpy(cfg_temp_offset, webServer.arg("toff").c_str(), sizeof(cfg_temp_offset) - 1);
+  if (webServer.hasArg("ota"))    strncpy(cfg_ota_url, webServer.arg("ota").c_str(), sizeof(cfg_ota_url) - 1);
   saveConfig();
   mqttClient.disconnect();
   applyConfig();
@@ -396,22 +445,62 @@ void setup() {
   int pin = scanSensorPin();
   initSensor(pin);
 
-  // --- 1. WiFiManager: auto-connect or start config portal ---
+  // --- 1. Device identity from MAC (needed before the portal, so its AP name
+  //        tells one fridge from another when 30 of them are in range) ---
+  uint8_t mac[6];
+  WiFi.macAddress(mac);
+  snprintf(clientId, sizeof(clientId), "ESP-%02X%02X%02X", mac[3], mac[4], mac[5]);
+
+  // --- 2. WiFiManager: auto-connect or start config portal ---
   WiFiManager wm;
   // wm.resetSettings();  // Uncomment to clear saved WiFi for testing
+  wm.setTitle("Cold Chain Sensor");
+  // Kept in PROGMEM and copied only for as long as the portal object lives,
+  // so 1.5KB of CSS costs no permanent RAM.
+  wm.setCustomHeadElement(String(FPSTR(PORTAL_CSS)).c_str());
 
-  bool res = wm.autoConnect("ESP8266-Config-Portal");
+  // Deliberately no "update" or "erase": the portal answers to anyone within
+  // radio range, and those two are firmware upload and credential wipe.
+  const char* portalMenu[] = { "wifi", "info", "sep", "restart" };
+  wm.setMenu(portalMenu, 4);
+
+  // Stop broadcasting after 5 minutes. A fridge that merely lost WiFi should go
+  // back to retrying, not sit in a corridor as an access point overnight.
+  wm.setConfigPortalTimeout(300);
+
+  // Name and zone are asked for during provisioning, so a new node is finished
+  // in one visit instead of "join WiFi, find the IP, open the web page".
+  WiFiManagerParameter p_name("name", "Device Name", cfg_device_name, sizeof(cfg_device_name) - 1);
+  WiFiManagerParameter p_zone("zone", "Zone (e.g. OPD)", cfg_device_zone, sizeof(cfg_device_zone) - 1);
+  wm.addParameter(&p_name);
+  wm.addParameter(&p_zone);
+
+  char apName[32];
+  snprintf(apName, sizeof(apName), "ColdChain-%s", clientId);
+  bool res;
+  if (strlen(PORTAL_AP_PASSWORD) >= 8) {
+    res = wm.autoConnect(apName, PORTAL_AP_PASSWORD);
+  } else {
+    Serial.println("WARNING: config portal AP is OPEN — set PORTAL_AP_PASSWORD (8+ chars) before deploying");
+    res = wm.autoConnect(apName);
+  }
   if (!res) {
     Serial.println("Failed to connect. Restarting...");
     ESP.restart();
-  } else {
-    Serial.println("Connected to WiFi successfully!");
   }
+  Serial.println("Connected to WiFi successfully!");
 
-  // --- 2. Device Identity from MAC address ---
-  uint8_t mac[6];
-  WiFi.macAddress(mac);
-  snprintf(clientId, 30, "ESP-%02X%02X%02X", mac[3], mac[4], mac[5]);
+  // Keep anything typed into the portal.
+  bool provisioned = false;
+  if (strlen(p_name.getValue()) && strcmp(p_name.getValue(), cfg_device_name) != 0) {
+    strncpy(cfg_device_name, p_name.getValue(), sizeof(cfg_device_name) - 1);
+    provisioned = true;
+  }
+  if (strlen(p_zone.getValue()) && strcmp(p_zone.getValue(), cfg_device_zone) != 0) {
+    strncpy(cfg_device_zone, p_zone.getValue(), sizeof(cfg_device_zone) - 1);
+    provisioned = true;
+  }
+  if (provisioned) saveConfig();
 
   // --- 3. Apply MQTT config ---
   applyConfig();
