@@ -8,8 +8,21 @@
 
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Sarabun:wght@300;400;500;600;700&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+<link rel="preconnect" href="https://unpkg.com" crossorigin>
+
+<!-- The MQTT client comes first and is the only script the dashboard needs in
+     order to start receiving: the broker connection opens while Tailwind and
+     Chart.js are still downloading. -->
+<script src="https://unpkg.com/mqtt@5.3.4/dist/mqtt.min.js"></script>
+
+<!-- Fonts and icons are cosmetic, so they load without blocking the parser.
+     The noscript copy keeps them working when JavaScript is off. -->
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Sarabun:wght@300;400;500;600;700&display=swap" media="print" onload="this.media='all'">
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css" media="print" onload="this.media='all'">
+<noscript>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Sarabun:wght@300;400;500;600;700&display=swap">
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+</noscript>
 
 <script src="https://cdn.tailwindcss.com"></script>
 <script>
@@ -43,7 +56,6 @@
   };
 </script>
 
-<script src="https://unpkg.com/mqtt@5.3.4/dist/mqtt.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
 
 <style type="text/tailwindcss">
@@ -120,7 +132,6 @@
     <div class="flex flex-col sm:flex-row gap-3">
       <button onclick="startFromOverlay('live')" class="btn-primary flex-1 py-3.5"><i class="fa-solid fa-tower-broadcast"></i> เริ่มเฝ้าระวัง</button>
       <button onclick="startFromOverlay('config')" class="btn-ghost flex-1 py-3.5"><i class="fa-solid fa-network-wired text-brand-600"></i> ตั้งค่าระบบ</button>
-      <button onclick="startFromOverlay('demo')" class="btn-ghost flex-1 py-3.5"><i class="fa-solid fa-flask text-brand-600"></i> โหมดทดสอบ</button>
     </div>
   </div>
 </div>
@@ -859,7 +870,6 @@ function syncAlertSound() {
 // ===========================================================================
 let devices = {};       // id -> device record
 let activeId = null;    // device shown in the chart modal
-let demoMode = false;
 
 function blankDevice(id, expected = false) {
   return { id, expected, temp:NaN, rssi:null, fw:'', mac:'', ip:null, lastTs:0, link:'unknown', history:[], lastAlert:null };
@@ -1573,7 +1583,6 @@ function saveSettings() {
   applyBaseTopic();
   closeSettingsModal();
   if (client) { try { client.end(true); } catch (e) {} client = null; }
-  stopDemo();
   devices = {};
   activeId = null;
   $('device-grid').innerHTML = '';
@@ -1818,7 +1827,7 @@ function handleMessage(topic, payload) {
 }
 
 function connect() {
-  if (demoMode) return;
+  if (client) return;   // boot already opened it; the overlay must not open a second
   if (!cfg.cfgHost || !cfg.cfgPass) {
     setStatus('ยังไม่ตั้งค่า', 'text-amber-500', 'bg-amber-500');
     return;
@@ -1851,49 +1860,60 @@ function connect() {
   });
 }
 
-// --- Demo feed: lets the dashboard be explored without a broker -------------
-let demoTimer = null;
-const demoDevices = [
-  { id: 'zone-A/MED-FRIDGE-01', t: 4.5 },
-  { id: 'zone-A/MED-FRIDGE-02', t: 6.8 },
-  { id: 'zone-B/VACCINE-01',    t: 3.2 },
-  { id: 'FREEZER/DEEP-01',      t: -19.5 },
-];
+/**
+ * MQTT has no history: a subscriber that just connected sees nothing until each
+ * device publishes again, so the grid sits empty for up to a full publish cycle
+ * every time someone opens the page. When this dashboard is served by the
+ * backend, its SQLite store already holds the last reading of every device —
+ * with a real timestamp, so a fridge that died yesterday is seeded as stale
+ * rather than looking freshly reported. Served from anywhere else the fetch
+ * simply fails and the dashboard behaves as before.
+ */
+async function seedFromBackend() {
+  let payload;
+  try {
+    const r = await fetch('api/devices', { headers: { 'Accept': 'application/json' } });
+    if (!r.ok) return;
+    payload = await r.json();
+  } catch (e) {
+    return;   // opened from file:// or a plain static server
+  }
+  if (!payload || !Array.isArray(payload.devices)) return;
 
-function startDemo() {
-  demoMode = true;
-  setStatus('Demo mode', 'text-amber-600', 'bg-amber-500 animate-pulse');
-  // The freezer needs its own limits or it would sit permanently in alarm.
-  const freezer = 'FREEZER/DEEP-01';
-  if (!devCfg[freezer]) { devCfg[freezer] = { min: -25, max: -15 }; saveDevCfg(); }
-  const tick = () => {
-    demoDevices.forEach((dv, i) => {
-      const drift = (Math.random() - 0.5) * 0.6;
-      dv.t = dv.id === freezer ? Math.min(-12, Math.max(-27, dv.t + drift))
-                               : Math.min(11, Math.max(1, dv.t + drift));
-      ingest(dv.id, {
-        temp: +dv.t.toFixed(1),
-        rssi: -50 - Math.round(Math.random() * 25),
-        ip: '192.168.1.' + (10 + i),
-        fw: 'demo',
-      });
-    });
+  let seeded = 0;
+  payload.devices.forEach(row => {
+    const id = cleanDeviceId(row.id || '');
+    if (!id || !shouldShowDevice(id)) return;
+    const ts = row.last_seen_at ? Date.parse(row.last_seen_at) : NaN;
+    if (isNaN(ts)) return;
+    const d = devices[id] || (devices[id] = blankDevice(id));
+    if (d.lastTs >= ts) return;   // a live message already beat us to it
+    const temp = parseFloat(row.last_temp_c);
+    if (!isNaN(temp)) {
+      d.temp = temp;
+      d.history.push({ t: ts, T: temp });
+    }
+    d.lastTs = ts;
+    if (row.ip) d.ip = row.ip;
+    if (row.rssi != null) d.rssi = row.rssi;
+    if (row.fw_version) d.fw = row.fw_version;
+    if (row.online === 0) d.link = 'offline';
+    // Seeded devices start with their real age, so the very first sweep marks
+    // anything older than the stale window correctly instead of flashing green.
+    d.lastAlert = statusOf(id);
+    seeded++;
+  });
+
+  if (seeded) {
     refreshStaleness();
-  };
-  tick();
-  demoTimer = setInterval(tick, 3000);
-}
-
-function stopDemo() {
-  demoMode = false;
-  if (demoTimer) { clearInterval(demoTimer); demoTimer = null; }
+    showToast('โหลดค่าล่าสุดของ ' + seeded + ' อุปกรณ์จากเซิร์ฟเวอร์', 'success');
+  }
 }
 
 // The overlay doubles as the user gesture that lets the browser play audio.
 function startFromOverlay(mode) {
   $('startup-overlay').classList.add('hidden');
   $('startup-overlay').classList.remove('flex');
-  if (mode === 'demo') { startDemo(); return; }
   if (mode === 'config' || !cfg.cfgHost || !cfg.cfgPass) { openSettingsModal(); return; }
   connect();
 }
@@ -2119,9 +2139,19 @@ applyBaseTopic();   // repairs a value saved before this guard existed
 updateTopicLabels();
 seedExpected();
 refreshStaleness();
-setStatus(cfg.cfgHost && cfg.cfgPass ? 'Disconnected' : 'ยังไม่ตั้งค่า',
-          cfg.cfgHost && cfg.cfgPass ? 'text-slate-400' : 'text-amber-500',
-          cfg.cfgHost && cfg.cfgPass ? 'bg-slate-400' : 'bg-amber-500');
+// Connect straight away rather than waiting for the overlay to be dismissed:
+// readings are already arriving by the time anyone reads the welcome text. The
+// overlay stays because enabling sound needs a real user gesture, and because
+// it offers demo mode — neither of which has anything to do with the broker.
+if (cfg.cfgHost && cfg.cfgPass) {
+  connect();
+} else {
+  setStatus('ยังไม่ตั้งค่า', 'text-amber-500', 'bg-amber-500');
+}
+
+// Runs alongside the broker connection, not before it: whichever arrives first
+// fills the grid, and seedFromBackend() yields to any live reading it finds.
+seedFromBackend();
 </script>
 </body>
 </html>

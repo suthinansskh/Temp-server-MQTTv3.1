@@ -12,7 +12,7 @@
 #include <WiFiManager.h>
 
 /**
- * Sisaket Hospital IoT Firmware v7.0.0 — HiveMQ Cloud Edition
+ * Sisaket Hospital IoT Firmware v7.3.0 — HiveMQ Cloud Edition
  * Lightweight Cold Chain Sensor Node
  *
  * - WiFiManager for zero-touch WiFi provisioning
@@ -41,8 +41,10 @@ void handleRoot();
 void handleSave();
 void handleReboot();
 void handleApi();
+void handleScan();
 void handleUpdate();
 void handleSendIP();
+bool requireAuth();
 
 // --- CONFIGURABLE SETTINGS (saved to LittleFS) ---
 char cfg_mqtt_server[80] = "4bdec66bf5984176a4d9eba86f41c7e9.s1.eu.hivemq.cloud";
@@ -58,20 +60,26 @@ char cfg_ota_url[120]    = "http://14.11.0.85/Drug/AutoPrint/IOT/firmware.bin";
 // --- TIMING CONFIG ---
 const unsigned long MQTT_INTERVAL   = 10000;    // 10 seconds — Dashboard real-time
 const unsigned long SHEETS_INTERVAL = 1800000;  // 30 minutes — Google Sheets database
-const unsigned long OTA_CHECK_INTERVAL = 300000; // 5 minutes — HTTP OTA check
+// The update server decides whether a check installs anything: it must answer
+// 304 when x-ESP8266-version matches. A server that answers 200 to everything
+// turns every check into a reflash-and-reboot, so the cadence is deliberately
+// slow and never runs at boot — a node caught in that loop still spends ten
+// minutes reporting temperatures between attempts instead of none at all.
+const unsigned long OTA_CHECK_INTERVAL   = 21600000; // 6 hours — HTTP OTA check
+const unsigned long OTA_FIRST_CHECK_DELAY = 600000;  // 10 minutes of uptime first
 
 // --- HTTP OTA CONFIG ---
 // The .bin URL itself lives in cfg_ota_url so it can be changed from the web UI.
 const char* OTA_HTTP_USER = "2";
 const char* OTA_HTTP_PASS = "2";
-const char* FW_VERSION = "7.2.0";
+const char* FW_VERSION = "7.3.0";
 
 // --- CONFIG PORTAL (WiFiManager) ---
 // The portal answers on http://192.168.4.1 to anyone in radio range. With this
 // empty the access point is OPEN; set 8+ characters and the same value on every
 // node, then print it on the deployment sheet. WPA2 is the only thing standing
 // between a passerby and the WiFi settings of a vaccine fridge.
-const char* PORTAL_AP_PASSWORD = "";
+const char* PORTAL_AP_PASSWORD = "admin";
 
 // Injected after WiFiManager's own stylesheet, so these rules win. Same visual
 // language as the device's config page: slate ground, cyan-to-blue accent.
@@ -98,6 +106,14 @@ const char PORTAL_CSS[] PROGMEM =
   "border-left:4px solid #22d3ee;border-radius:12px;padding:14px;color:#cbd5e1;font-size:.85rem}"
   ".q{filter:invert(1) opacity(.55)}"
   "</style>";
+
+// --- WEB CONFIG LOGIN ---
+// Everything the config page can do — rewrite the broker, reboot, pull new
+// firmware — was reachable by anyone on the hospital LAN. These are the same
+// credentials the backend already sends when it proxies /api/scan, so change
+// them here and in server/app/main.py together.
+const char* WEB_USER = "admin";
+const char* WEB_PASS = "admin";
 
 // --- GOOGLE SHEETS INGEST KEY ---
 // Leave empty to keep posting without a key. To close the /exec GET endpoint:
@@ -244,7 +260,19 @@ String htmlEscape(const String& s) {
   return o;
 }
 
+/**
+ * Guards every route that can read settings or change the device. Returns false
+ * once it has already answered with a 401 challenge, so callers just bail out.
+ * /api/status stays open: it is read-only and useful for plain monitoring.
+ */
+bool requireAuth() {
+  if (webServer.authenticate(WEB_USER, WEB_PASS)) return true;
+  webServer.requestAuthentication();
+  return false;
+}
+
 void handleRoot() {
+  if (!requireAuth()) return;
   float t = lastTemp;
   bool ok = sensorOk;
   String tempColor = ok ? ((t >= 2.0 && t <= 8.0) ? "#22d3ee" : "#ef4444") : "#ef4444";
@@ -345,6 +373,7 @@ void handleRoot() {
 }
 
 void handleSave() {
+  if (!requireAuth()) return;
   if (webServer.method() != HTTP_POST) { webServer.send(405, "text/plain", "POST only"); return; }
   if (webServer.hasArg("name"))   strncpy(cfg_device_name, webServer.arg("name").c_str(), sizeof(cfg_device_name) - 1);
   if (webServer.hasArg("zone"))   strncpy(cfg_device_zone, webServer.arg("zone").c_str(), sizeof(cfg_device_zone) - 1);
@@ -364,6 +393,7 @@ void handleSave() {
 }
 
 void handleReboot() {
+  if (!requireAuth()) return;
   webServer.send(200, "text/html", "<html><body style='background:#0f172a;color:#f8fafc;font-family:system-ui;text-align:center;padding:60px'>"
     "<h2>Rebooting...</h2><p>Reconnecting in 10s</p><script>setTimeout(()=>location='/',10000)</script></body></html>");
   // A planned reboot is a clean disconnect, so the Last Will never fires.
@@ -388,7 +418,34 @@ void handleApi() {
   webServer.send(200, "application/json", json);
 }
 
+/**
+ * Probes every candidate pin and reports what answers, so a technician can find
+ * a miswired probe without a serial cable. The backend has been calling this
+ * route (GET /api/scan, basic auth) since before it existed here.
+ *
+ * Scanning builds throwaway OneWire buses on the stack and never touches the
+ * global `sensors`, so the reading loop keeps running while this executes.
+ */
+void handleScan() {
+  if (!requireAuth()) return;
+  String json = "{\"active_pin\":" + String(activeSensorPin) + ",\"pins\":[";
+  int found = 0;
+  for (int i = 0; i < SCAN_COUNT; i++) {
+    OneWire ow(SCAN_PINS[i]);
+    DallasTemperature ds(&ow);
+    ds.begin();
+    int count = ds.getDeviceCount();
+    if (count > 0) found++;
+    if (i) json += ",";
+    json += "{\"label\":\"" + String(SCAN_LABELS[i]) + "\",\"gpio\":" + String(SCAN_PINS[i]) +
+            ",\"devices\":" + String(count) + "}";
+  }
+  json += "],\"found\":" + String(found) + ",\"fw\":\"" + String(FW_VERSION) + "\"}";
+  webServer.send(200, "application/json", json);
+}
+
 void handleUpdate() {
+  if (!requireAuth()) return;
   webServer.send(200, "text/html",
     "<html><body style='background:#0f172a;color:#f8fafc;font-family:system-ui;text-align:center;padding:60px'>"
     "<h2>Updating Firmware...</h2><p>Please wait. Device will reboot when done.</p>"
@@ -399,6 +456,7 @@ void handleUpdate() {
 }
 
 void handleSendIP() {
+  if (!requireAuth()) return;
   char ipMsg[128];
   snprintf(ipMsg, sizeof(ipMsg),
     "{\"name\":\"%s\",\"ip\":\"%s\",\"mac\":\"%s\",\"rssi\":%d,\"fw\":\"%s\"}",
@@ -429,7 +487,8 @@ void setupWebServer() {
   webServer.on("/reboot", HTTP_POST, handleReboot);
   webServer.on("/update", HTTP_POST, handleUpdate);
   webServer.on("/sendip", HTTP_POST, handleSendIP);
-  webServer.on("/api/status", HTTP_GET, handleApi);
+  webServer.on("/api/status", HTTP_GET, handleApi);   // read-only, left open
+  webServer.on("/api/scan", HTTP_GET, handleScan);
   webServer.begin();
   Serial.printf("Web Config: http://%s/\n", WiFi.localIP().toString().c_str());
 }
@@ -653,15 +712,21 @@ void loop() {
       char msg[128];
       snprintf(msg, sizeof(msg), "{\"t\":%.2f,\"ip\":\"%s\",\"rssi\":%d,\"fw\":\"%s\"}",
                t, WiFi.localIP().toString().c_str(), WiFi.RSSI(), FW_VERSION);
-      mqttClient.publish(topic, msg);
+      // Retained: MQTT keeps no history, so without this a dashboard that just
+      // opened shows an empty grid until every fridge happens to publish again.
+      // The retained Last Will on the status topic is what keeps a stale value
+      // from passing as current — the broker marks the node offline the moment
+      // it drops, whatever temperature is still sitting on the temp topic.
+      mqttClient.publish(topic, msg, true);
       Serial.printf("MQTT Sent: %s → %s\n", msg, topic);
     } else {
       Serial.println("Sensor read error!");
     }
   }
 
-  // --- 2. HTTP OTA Check: every 5 minutes ---
-  if (now - lastOtaCheck > OTA_CHECK_INTERVAL || lastOtaCheck == 0) {
+  // --- 2. HTTP OTA Check: after 10 min of uptime, then every 6 hours ---
+  if (now > OTA_FIRST_CHECK_DELAY &&
+      (lastOtaCheck == 0 || now - lastOtaCheck > OTA_CHECK_INTERVAL)) {
     lastOtaCheck = now;
     checkHttpOTA();
   }

@@ -60,13 +60,42 @@ class MqttIngestService:
             client.subscribe(topic, qos)
 
     def _on_message(self, client: mqtt.Client, userdata: Any, message: mqtt.MQTTMessage) -> None:
-        try:
-            payload = json.loads(message.payload.decode("utf-8"))
-        except Exception:
-            logger.warning("Invalid JSON on %s", message.topic)
-            return
+        # Classify first: not every topic carries JSON. A retained status/LWT
+        # message is the bare word "online" or "offline", and older firmware
+        # publishes temperature as a plain number, so decoding before we know
+        # what the topic is would throw both of them away.
         kind, device_id = self._classify_topic(message.topic)
         if not kind or not device_id:
+            return
+
+        # Firmware 7.2.0 publishes temperature retained so a dashboard opening
+        # mid-cycle sees data at once. The broker replays those to us on every
+        # reconnect, and telemetry rows are stamped with the server clock, so
+        # accepting them would invent readings that never happened and duplicate
+        # them into Sheets. A retained status message is the opposite: the Last
+        # Will is exactly what we want to hear on reconnect.
+        if kind == "telemetry" and message.retain:
+            logger.debug("Ignoring retained telemetry on %s", message.topic)
+            return
+
+        raw = message.payload.decode("utf-8", errors="replace").strip()
+        payload: dict[str, Any]
+        if raw.startswith("{"):
+            try:
+                payload = json.loads(raw)
+            except Exception:
+                logger.warning("Invalid JSON on %s", message.topic)
+                return
+        elif kind == "status":
+            payload = {"status": raw.lower()}
+        elif kind == "telemetry":
+            try:
+                payload = {"temp_c": float(raw)}
+            except ValueError:
+                logger.warning("Unparsable telemetry on %s: %r", message.topic, raw[:40])
+                return
+        else:
+            logger.warning("Unexpected payload on %s: %r", message.topic, raw[:40])
             return
         if kind == "ip":
             device = database.update_device_status(device_id, True, payload)
@@ -97,6 +126,10 @@ class MqttIngestService:
         if parts[0] == "factory" and len(parts) >= 4 and parts[2] == "ip":
             device_id = f"{parts[1]}/{parts[3]}"
             return "ip", device_id
+        # factory/{zone}/status/{device}  (retained Last Will, firmware 7.2.0+)
+        if parts[0] == "factory" and len(parts) >= 4 and parts[2] == "status":
+            device_id = f"{parts[1]}/{parts[3]}"
+            return "status", device_id
         if parts[:2] == ["hospital", "temp"] and len(parts) >= 3:
             return "telemetry", parts[2]
         if parts[:2] == ["hospital", "status"] and len(parts) >= 3:
@@ -117,15 +150,20 @@ class MqttIngestService:
             temp_c = float(raw_temp)
         except (TypeError, ValueError):
             return None
+        # The ESP payload carries neither name nor zone — both live in the topic
+        # ("factory/{zone}/temp/{name}"), which is what device_id was built from.
+        # Reading them back out keeps the Zone column of the Sheets report filled
+        # instead of stamping every device UNASSIGNED.
+        topic_zone, _, topic_name = device_id.partition("/")
         return {
             "device_id": payload.get("device_id", payload.get("id", device_id)),
-            "name": payload.get("name", payload.get("n", device_id)),
-            "zone": payload.get("zone", payload.get("z", "UNASSIGNED")),
+            "name": payload.get("name", payload.get("n", topic_name or device_id)),
+            "zone": payload.get("zone", payload.get("z", topic_zone or "UNASSIGNED")),
             "temp_c": temp_c,
             "sensor_ok": payload.get("sensor_ok", temp_c not in (-127.0, 85.0)),
             "ip": payload.get("ip", ""),
             "rssi": payload.get("rssi"),
             "uptime_s": payload.get("uptime_s"),
-            "fw_version": payload.get("fw_version", ""),
+            "fw_version": payload.get("fw_version", payload.get("fw", "")),
             "ts_device": payload.get("ts_device"),
         }
