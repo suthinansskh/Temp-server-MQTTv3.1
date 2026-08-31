@@ -79,7 +79,7 @@ const char* FW_VERSION = "7.3.0";
 // empty the access point is OPEN; set 8+ characters and the same value on every
 // node, then print it on the deployment sheet. WPA2 is the only thing standing
 // between a passerby and the WiFi settings of a vaccine fridge.
-const char* PORTAL_AP_PASSWORD = "admin";
+const char* PORTAL_AP_PASSWORD = "admin123";
 
 // Injected after WiFiManager's own stylesheet, so these rules win. Same visual
 // language as the device's config page: slate ground, cyan-to-blue accent.
@@ -669,6 +669,10 @@ void sendToGoogleSheets(float temp) {
 }
 
 void reconnect() {
+  // Sticky for the rest of this boot: once the broker has shown it will not
+  // accept our will, there is no point offering it on every retry.
+  static bool useWill = true;
+
   while (!mqttClient.connected()) {
     Serial.print("Connecting to HiveMQ...");
 
@@ -680,16 +684,33 @@ void reconnect() {
     // Retained Last Will: if this node drops off the air without a clean
     // disconnect, the broker publishes "offline" for us and the dashboard shows
     // it immediately instead of waiting out the stale timeout.
-    if (mqttClient.connect(clientId, cfg_mqtt_user, cfg_mqtt_pass,
-                           statusTopic, 1, true, "offline")) {
-      Serial.println("connected!");
-      mqttClient.publish(statusTopic, "online", true);
-    } else {
-      Serial.print("failed, rc=");
-      Serial.print(mqttClient.state());
-      Serial.println(" — retry in 5s");
-      delay(5000);
+    bool ok = useWill
+      ? mqttClient.connect(clientId, cfg_mqtt_user, cfg_mqtt_pass,
+                           statusTopic, 1, true, "offline")
+      : mqttClient.connect(clientId, cfg_mqtt_user, cfg_mqtt_pass);
+
+    if (ok) {
+      Serial.println(useWill ? "connected!" : "connected (no Last Will)");
+      if (useWill) mqttClient.publish(statusTopic, "online", true);
+      return;
     }
+
+    // A broker whose ACL only allows factory/+/temp/+ rejects the whole CONNECT
+    // because the will topic is out of bounds — the node would never report
+    // again over a feature that only makes offline detection faster. Drop the
+    // will and carry on; temperatures matter more than instant alerts.
+    int rc = mqttClient.state();
+    if (useWill && (rc == 4 || rc == 5)) {
+      useWill = false;
+      Serial.printf("rejected with Last Will (rc=%d) — retrying without it. "
+                    "Grant publish on %s to restore instant offline alerts.\n", rc, statusTopic);
+      continue;
+    }
+
+    Serial.print("failed, rc=");
+    Serial.print(rc);
+    Serial.println(" — retry in 5s");
+    delay(5000);
   }
 }
 
