@@ -1,10 +1,29 @@
 #include <Arduino.h>
-#include <ESP8266WiFi.h>
-#include <WiFiClientSecure.h>
-#include <ESP8266HTTPClient.h>
+
+// One source, two chips. The ESP8266 and ESP32 cores expose the same features
+// under different header and class names, so everything platform-specific is
+// funnelled through the aliases below and the rest of the file never has to
+// care which board it is building for.
+#if defined(ESP32)
+  #include <WiFi.h>
+  #include <WiFiClientSecure.h>
+  #include <HTTPClient.h>
+  #include <HTTPUpdate.h>
+  #include <WebServer.h>
+  #include <Update.h>
+  #define WebServerClass WebServer
+  #define HttpUpdater    httpUpdate
+#else
+  #include <ESP8266WiFi.h>
+  #include <WiFiClientSecure.h>
+  #include <ESP8266HTTPClient.h>
+  #include <ESP8266httpUpdate.h>
+  #include <ESP8266WebServer.h>
+  #define WebServerClass ESP8266WebServer
+  #define HttpUpdater    ESPhttpUpdate
+#endif
+
 #include <ArduinoOTA.h>
-#include <ESP8266httpUpdate.h>
-#include <ESP8266WebServer.h>
 #include <LittleFS.h>
 #include <PubSubClient.h>
 #include <OneWire.h>
@@ -12,7 +31,7 @@
 #include <WiFiManager.h>
 
 /**
- * Sisaket Hospital IoT Firmware v7.3.0 — HiveMQ Cloud Edition
+ * Sisaket Hospital IoT Firmware v7.3.5 — HiveMQ Cloud Edition
  * Lightweight Cold Chain Sensor Node
  *
  * - WiFiManager for zero-touch WiFi provisioning
@@ -43,6 +62,8 @@ void handleReboot();
 void handleApi();
 void handleScan();
 void handleUpdate();
+void handleUploadDone();
+void handleUploadData();
 void handleSendIP();
 bool requireAuth();
 
@@ -72,7 +93,7 @@ const unsigned long OTA_FIRST_CHECK_DELAY = 600000;  // 10 minutes of uptime fir
 // The .bin URL itself lives in cfg_ota_url so it can be changed from the web UI.
 const char* OTA_HTTP_USER = "2";
 const char* OTA_HTTP_PASS = "2";
-const char* FW_VERSION = "7.3.0";
+const char* FW_VERSION = "7.3.5";
 
 // --- CONFIG PORTAL (WiFiManager) ---
 // The portal answers on http://192.168.4.1 to anyone in radio range. With this
@@ -123,9 +144,17 @@ const char* SHEETS_INGEST_KEY = "";
 
 // --- HARDWARE SETUP ---
 // Pin mapping: D1=5, D2=4, D3=0, D4=2, D5=14, D6=12, D7=13
+#if defined(ESP32)
+// Strapping and flash pins are left out: probing them can hold the chip in a
+// boot mode or corrupt the SPI bus.
+const int SCAN_PINS[] = {4, 5, 13, 14, 16, 17, 18};
+const char* SCAN_LABELS[] = {"G4", "G5", "G13", "G14", "G16", "G17", "G18"};
+const int SCAN_COUNT = 7;
+#else
 const int SCAN_PINS[] = {5, 4, 0, 2, 14, 12, 13};
 const char* SCAN_LABELS[] = {"D1", "D2", "D3", "D4", "D5", "D6", "D7"};
 const int SCAN_COUNT = 7;
+#endif
 
 OneWire* oneWire = nullptr;
 DallasTemperature* sensors = nullptr;
@@ -138,7 +167,7 @@ bool sensorOk = false;
 // --- NETWORK ---
 WiFiClientSecure espClient;
 PubSubClient mqttClient(espClient);
-ESP8266WebServer webServer(80);
+WebServerClass webServer(80);
 
 char topic[80];
 char statusTopic[80];
@@ -358,6 +387,23 @@ void handleRoot() {
   webServer.sendContent(F("<label>Firmware URL (.bin)</label><input name='ota' value='")); webServer.sendContent(htmlEscape(cfg_ota_url)); webServer.sendContent(F("'>"));
   webServer.sendContent(F("<div class='row' style='margin-top:6px'><span class='lbl'>Current Version</span><span class='val'>")); webServer.sendContent(FW_VERSION); webServer.sendContent(F("</span></div>"));
   webServer.sendContent(F("</div><button type='submit' class='btn btn-s'>Save &amp; Apply</button></form>"));
+
+  // Upload sits outside the settings form on purpose: a file input cannot ride
+  // along in the same POST, and pushing an image is a different intent from
+  // saving settings. This path needs no update server at all, which is what
+  // makes it usable from a laptop standing next to the fridge.
+  webServer.sendContent(F(
+    "<div class='card'><div class='h'>Upload Firmware</div>"
+    "<form method='POST' action='/upload' enctype='multipart/form-data'>"
+    "<label>Choose .bin file</label>"
+    "<input type='file' name='fw' accept='.bin' required "
+    "style='padding:8px;font-size:.8rem'>"
+    "<button type='submit' class='btn btn-s' style='margin-top:10px' "
+    "onclick=\"return confirm('Flash this file now? The device reboots when done.')\">"
+    "&#11014; Upload &amp; Flash</button></form>"
+    "<div style='font-size:.65rem;color:#64748b;margin-top:8px'>"
+    "Pick the firmware.bin built for this board. Wrong-chip images are rejected.</div>"
+    "</div>"));
   // Actions card
   webServer.sendContent(F("<div class='card'><div class='h'>Actions</div>"
     "<form method='POST' action='/update'><button type='submit' class='btn btn-s' "
@@ -444,6 +490,67 @@ void handleScan() {
   webServer.send(200, "application/json", json);
 }
 
+// Guards the streamed body: the upload handler runs before the route handler,
+// so without its own check an unauthenticated client could push a whole image
+// and only be refused afterwards.
+bool uploadAuthorized = false;
+
+/**
+ * Runs once the whole .bin has been received. Answers first, then reboots, so
+ * the browser gets a page instead of a dropped connection.
+ */
+void handleUploadDone() {
+  if (!requireAuth()) return;
+  bool ok = uploadAuthorized && !Update.hasError();
+  webServer.sendHeader("Connection", "close");
+  webServer.send(200, "text/html", String(
+    "<html><head><meta charset='utf-8'></head>"
+    "<body style='background:#0f172a;color:#f8fafc;font-family:system-ui;text-align:center;padding:60px'>") +
+    (ok ? "<h2 style='color:#22c55e'>Update Complete</h2><p>Rebooting into the new firmware...</p>"
+          "<script>setTimeout(()=>location='/',12000)</script>"
+        : "<h2 style='color:#ef4444'>Update Failed</h2><p>The image was rejected. The old firmware is still running.</p>"
+          "<script>setTimeout(()=>location='/',5000)</script>") +
+    "</body></html>");
+  if (!ok) return;
+  delay(500);
+  // Say goodbye by hand: a reboot is a clean disconnect, so the Last Will never
+  // fires and dashboards would otherwise show this node as online while it is
+  // busy restarting.
+  if (mqttClient.connected()) {
+    mqttClient.publish(statusTopic, "offline", true);
+    mqttClient.disconnect();
+  }
+  delay(200);
+  ESP.restart();
+}
+
+/** Streams the uploaded image straight into the OTA partition. */
+void handleUploadData() {
+  HTTPUpload& up = webServer.upload();
+
+  if (up.status == UPLOAD_FILE_START) {
+    uploadAuthorized = webServer.authenticate(WEB_USER, WEB_PASS);
+    if (!uploadAuthorized) { Serial.println("Upload rejected: not authorised"); return; }
+    Serial.printf("Upload starting: %s\n", up.filename.c_str());
+#if defined(ESP32)
+    if (!Update.begin(UPDATE_SIZE_UNKNOWN)) Update.printError(Serial);
+#else
+    uint32_t maxSketch = (ESP.getFreeSketchSpace() - 0x1000) & 0xFFFFF000;
+    if (!Update.begin(maxSketch)) Update.printError(Serial);
+#endif
+  } else if (up.status == UPLOAD_FILE_WRITE) {
+    if (!uploadAuthorized) return;
+    if (Update.write(up.buf, up.currentSize) != up.currentSize) Update.printError(Serial);
+  } else if (up.status == UPLOAD_FILE_END) {
+    if (!uploadAuthorized) return;
+    if (Update.end(true)) Serial.printf("Upload done: %u bytes\n", up.totalSize);
+    else Update.printError(Serial);
+  } else if (up.status == UPLOAD_FILE_ABORTED) {
+    Update.end();
+    Serial.println("Upload aborted");
+  }
+}
+
 void handleUpdate() {
   if (!requireAuth()) return;
   webServer.send(200, "text/html",
@@ -486,6 +593,7 @@ void setupWebServer() {
   webServer.on("/save", HTTP_POST, handleSave);
   webServer.on("/reboot", HTTP_POST, handleReboot);
   webServer.on("/update", HTTP_POST, handleUpdate);
+  webServer.on("/upload", HTTP_POST, handleUploadDone, handleUploadData);
   webServer.on("/sendip", HTTP_POST, handleSendIP);
   webServer.on("/api/status", HTTP_GET, handleApi);   // read-only, left open
   webServer.on("/api/scan", HTTP_GET, handleScan);
@@ -497,7 +605,12 @@ void setup() {
   Serial.begin(115200);
 
   // --- 0. LittleFS + Load Config ---
+#if defined(ESP32)
+  // The ESP32 core formats for us when asked; the 8266 core needs telling.
+  if (!LittleFS.begin(true)) Serial.println("LittleFS mount failed");
+#else
   if (!LittleFS.begin()) { LittleFS.format(); LittleFS.begin(); }
+#endif
   loadConfig();
 
   // Auto-detect sensor pin
@@ -609,17 +722,31 @@ void checkHttpOTA() {
 
   Serial.printf("HTTP OTA: Checking %s ...\n", cfg_ota_url);
   WiFiClient otaClient;
-  ESPhttpUpdate.setLedPin(LED_BUILTIN, LOW);
-  ESPhttpUpdate.rebootOnUpdate(true);
-  ESPhttpUpdate.setAuthorization(OTA_HTTP_USER, OTA_HTTP_PASS);
+#ifdef LED_BUILTIN
+  HttpUpdater.setLedPin(LED_BUILTIN, LOW);
+#endif
+  HttpUpdater.rebootOnUpdate(true);
 
-  t_httpUpdate_return ret = ESPhttpUpdate.update(otaClient, cfg_ota_url, FW_VERSION);
+  // The ESP32 core has no setAuthorization() on HTTPUpdate, but its HTTPClient
+  // reads credentials out of a user:pass@host URL, so basic auth still reaches
+  // the update server on both chips.
+#if defined(ESP32)
+  String otaUrl(cfg_ota_url);
+  if (strlen(OTA_HTTP_USER) > 0 && otaUrl.startsWith("http://")) {
+    otaUrl = "http://" + String(OTA_HTTP_USER) + ":" + String(OTA_HTTP_PASS) +
+             "@" + otaUrl.substring(7);
+  }
+  t_httpUpdate_return ret = HttpUpdater.update(otaClient, otaUrl, FW_VERSION);
+#else
+  HttpUpdater.setAuthorization(OTA_HTTP_USER, OTA_HTTP_PASS);
+  t_httpUpdate_return ret = HttpUpdater.update(otaClient, cfg_ota_url, FW_VERSION);
+#endif
 
   switch (ret) {
     case HTTP_UPDATE_FAILED:
       Serial.printf("HTTP OTA: Failed (%d): %s\n",
-                    ESPhttpUpdate.getLastError(),
-                    ESPhttpUpdate.getLastErrorString().c_str());
+                    HttpUpdater.getLastError(),
+                    HttpUpdater.getLastErrorString().c_str());
       break;
     case HTTP_UPDATE_NO_UPDATES:
       Serial.println("HTTP OTA: No new firmware");
@@ -635,7 +762,11 @@ void sendToGoogleSheets(float temp) {
 
   WiFiClientSecure httpsClient;
   httpsClient.setInsecure();
+#if !defined(ESP32)
+  // Trims the TLS buffers to fit the 8266's heap; the ESP32 has room to spare
+  // and its client offers no such knob.
   httpsClient.setBufferSizes(512, 512);
+#endif
 
   HTTPClient http;
   // GAS Web App redirects from script.google.com -> script.googleusercontent.com
@@ -752,8 +883,15 @@ void loop() {
     checkHttpOTA();
   }
 
-  // --- 3. Database Update: log to Google Sheets every 20 min ---
-  if (now - lastSheetsMsg > SHEETS_INTERVAL || lastSheetsMsg == 0) {
+  // --- 3. Database Update: log to Google Sheets every 30 min ---
+  // Deliberately no log at boot. A node that reboots every couple of minutes —
+  // flaky WiFi, brown-out, an OTA loop — used to write a row on every single
+  // boot, which is how the sheet filled with entries minutes apart instead of
+  // the intended half-hourly record. With `lastSheetsMsg` starting at 0 the
+  // first row lands once the node has been up for a full interval, so only a
+  // node that is actually stable gets to write history. Real-time visibility
+  // is MQTT's job, not the sheet's.
+  if (now - lastSheetsMsg > SHEETS_INTERVAL) {
     lastSheetsMsg = now;
     float t = readCalibratedTemp();
     if (!isnan(t)) {
