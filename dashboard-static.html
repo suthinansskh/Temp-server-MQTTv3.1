@@ -872,7 +872,7 @@ let devices = {};       // id -> device record
 let activeId = null;    // device shown in the chart modal
 
 function blankDevice(id, expected = false) {
-  return { id, expected, temp:NaN, rssi:null, fw:'', mac:'', ip:null, lastTs:0, link:'unknown', history:[], lastAlert:null };
+  return { id, expected, temp:NaN, rssi:null, fw:'', mac:'', ip:null, lastTs:0, link:'unknown', history:[], lastAlert:null, fault:null };
 }
 
 // Ids come from MQTT topic segments, so keep only what a topic may contain.
@@ -912,6 +912,8 @@ function statusOf(id) {
   if (!devEnabled(id)) return 'disabled';
   const link = linkStatus(d);
   if (link !== 'ok') return link;
+  // The node is alive and talking — it just has nothing to measure with.
+  if (d.fault) return 'fault';
   if (isNaN(d.temp)) return 'unknown';
   const min = devMin(id), max = devMax(id), margin = warnMargin();
   if (d.temp < min || d.temp > max) return 'crit';
@@ -923,6 +925,7 @@ const STATUS_META = {
   ok:      { bar:'bg-emerald-500', text:'text-emerald-600 dark:text-emerald-400', label:'ปกติ',            rank:3 },
   warn:    { bar:'bg-amber-500',   text:'text-amber-500',                        label:'เฝ้าระวัง',       rank:1 },
   crit:    { bar:'bg-red-500',     text:'text-red-600 dark:text-red-400',        label:'หลุดเกณฑ์ (CRIT)', rank:0 },
+  fault:   { bar:'bg-violet-500',  text:'text-violet-600 dark:text-violet-400',  label:'เซ็นเซอร์ขัดข้อง', rank:1 },
   stale:   { bar:'bg-slate-300',   text:'text-slate-400',                        label:'ขาดการติดต่อ',    rank:2 },
   offline: { bar:'bg-slate-400',   text:'text-slate-400',                        label:'ออฟไลน์',         rank:2 },
   unknown: { bar:'bg-slate-300',   text:'text-slate-400',                        label:'ไม่มีข้อมูล',      rank:4 },
@@ -982,7 +985,7 @@ function renderCard(id) {
 
   const st = statusOf(id);
   const m = STATUS_META[st];
-  const dark = st === 'stale' || st === 'offline' || st === 'unknown';
+  const dark = st === 'stale' || st === 'offline' || st === 'unknown' || st === 'fault';
   const tempStr = (dark || isNaN(d.temp)) ? '--.-' : d.temp.toFixed(1);
   const rssiStr = d.rssi != null ? d.rssi + ' dBm' : '';
   const ip = devIp(id);
@@ -1054,7 +1057,7 @@ function zoneList() {
 }
 
 function renderFilterBar() {
-  const counts = { all:0, ok:0, warn:0, crit:0, down:0, disabled:0 };
+  const counts = { all:0, ok:0, warn:0, crit:0, fault:0, down:0, disabled:0 };
   Object.keys(devices).forEach(id => {
     const st = statusOf(id);
     if (st === 'disabled') { counts.disabled++; return; }
@@ -1062,6 +1065,7 @@ function renderFilterBar() {
     if (st === 'ok') counts.ok++;
     else if (st === 'warn') counts.warn++;
     else if (st === 'crit') counts.crit++;
+    else if (st === 'fault') counts.fault++;
     else counts.down++;
   });
 
@@ -1072,6 +1076,7 @@ function renderFilterBar() {
     ['crit', 'หลุดเกณฑ์',    counts.crit],
     ['down', 'ขาดการติดต่อ', counts.down],
   ];
+  if (counts.fault) statuses.splice(4, 0, ['fault', 'เซ็นเซอร์ขัดข้อง', counts.fault]);
   if (counts.disabled) statuses.push(['disabled', 'ปิดใช้งาน', counts.disabled]);
   // Chips carry their filter in data attributes: a zone name is user-typed
   // text, so it must never be spliced into an inline handler.
@@ -1124,6 +1129,7 @@ function matchesStatus(st) {
     case 'warn':  return st === 'warn';
     case 'crit':
     case 'alert': return st === 'crit';
+    case 'fault': return st === 'fault';
     case 'down':  return st === 'stale' || st === 'offline' || st === 'unknown';
     case 'disabled': return st === 'disabled';
     default:      return true;
@@ -1216,7 +1222,7 @@ $('qSort').addEventListener('change', e => { view.sort = e.target.value; applyGr
 function refreshStaleness() {
   const temps = [];
   const breached = [];
-  let ok = 0, warn = 0, crit = 0, down = 0, disabled = 0;
+  let ok = 0, warn = 0, crit = 0, fault = 0, down = 0, disabled = 0;
 
   Object.values(devices).forEach(d => {
     if (!shouldShowDevice(d.id)) {
@@ -1237,6 +1243,7 @@ function refreshStaleness() {
     if (st === 'ok') ok++;
     else if (st === 'warn') warn++;
     else if (st === 'crit') { crit++; breached.push(devAlias(d.id)); }
+    else if (st === 'fault') fault++;
     else down++;
 
     if (st === 'ok' || st === 'warn' || st === 'crit') {
@@ -1245,6 +1252,7 @@ function refreshStaleness() {
     if (d.lastAlert !== st) {
       if (st === 'crit') showToast('อุณหภูมิหลุดเกณฑ์: ' + devAlias(d.id) + ' ' + (isNaN(d.temp) ? '--' : d.temp.toFixed(1)) + '°C', 'error');
       else if (st === 'warn' && d.lastAlert && d.lastAlert !== 'crit') showToast('เฝ้าระวัง: ' + devAlias(d.id) + ' ' + d.temp.toFixed(1) + '°C', 'warn');
+      else if (st === 'fault') showToast('เซ็นเซอร์ขัดข้อง: ' + devAlias(d.id) + ' — อ่านค่าไม่ได้', 'warn');
       else if ((st === 'offline' || st === 'stale') && d.lastAlert && d.lastAlert !== 'offline' && d.lastAlert !== 'stale') showToast('ขาดการติดต่อ: ' + devAlias(d.id), 'warn');
       d.lastAlert = st;
     }
@@ -1259,7 +1267,7 @@ function refreshStaleness() {
   $('stat-ok').textContent = ok;
   $('stat-warn').textContent = warn;
   $('stat-crit').textContent = crit;
-  $('stat-stale').textContent = down;
+  $('stat-stale').textContent = down + fault;
 
   $('sTemp').textContent = temps.length ? (temps.reduce((x, y) => x + y, 0) / temps.length).toFixed(1) : '--';
   $('sMinMax').textContent = temps.length ? Math.min(...temps).toFixed(1) + ' / ' + Math.max(...temps).toFixed(1) : '--';
@@ -1761,12 +1769,19 @@ function ingest(id, data) {
   if (!shouldShowDevice(id)) return;
   if (!devices[id]) devices[id] = blankDevice(id);
   const d = devices[id];
-  const temp = +data.temp;
-  if (!isNaN(temp)) {
-    d.temp = temp;
+  if (data.fault) {
+    d.fault = data.fault;
+    d.temp = NaN;
     d.lastTs = Date.now();
-    d.history.push({ t: d.lastTs, T: temp });
-    if (d.history.length > 400) d.history.shift();
+  } else {
+    const temp = +data.temp;
+    if (!isNaN(temp)) {
+      d.fault = null;          // a good reading is what clears the fault
+      d.temp = temp;
+      d.lastTs = Date.now();
+      d.history.push({ t: d.lastTs, T: temp });
+      if (d.history.length > 400) d.history.shift();
+    }
   }
   if (data.rssi != null) d.rssi = data.rssi;
   if (data.ip) d.ip = data.ip;
@@ -1810,6 +1825,12 @@ function handleMessage(topic, payload) {
   }
 
   if (kind === 'temp') {
+    // A fault report carries no reading but still proves the node is alive, so
+    // it refreshes lastTs exactly like a temperature would.
+    if (data.err) {
+      ingest(id, { fault: String(data.err), ip: data.ip, rssi: data.rssi, fw: data.fw });
+      return;
+    }
     const temp = data.temp !== undefined ? data.temp : data.t;
     if (temp === undefined || isNaN(+temp)) return;
     ingest(id, { temp, ip: data.ip, rssi: data.rssi, fw: data.fw, mac: data.mac });

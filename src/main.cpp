@@ -23,7 +23,19 @@
   #define HttpUpdater    ESPhttpUpdate
 #endif
 
-#include <ArduinoOTA.h>
+// ArduinoOTA (the espota push path) costs flash the ESP8266 cannot spare: an
+// 8266 can only take an over-the-air image that fits in the space left beside
+// the running one, so every kilobyte here decides whether the node can be
+// updated remotely at all. It is switched off there and left on for the ESP32,
+// which has separate OTA partitions and room to spare. Web upload and the HTTP
+// pull still work on both.
+#ifndef ENABLE_ARDUINO_OTA
+  #define ENABLE_ARDUINO_OTA 1
+#endif
+#if ENABLE_ARDUINO_OTA
+  #include <ArduinoOTA.h>
+#endif
+
 #include <LittleFS.h>
 #include <PubSubClient.h>
 #include <OneWire.h>
@@ -689,6 +701,7 @@ void setup() {
   Serial.printf("MQTT Broker: %s:%s\n", cfg_mqtt_server, cfg_mqtt_port);
 }
 
+#if ENABLE_ARDUINO_OTA
 void setupOTA() {
   ArduinoOTA.setHostname(clientId);
   ArduinoOTA.setPassword("admin");
@@ -715,6 +728,10 @@ void setupOTA() {
   ArduinoOTA.begin();
   Serial.println("OTA ready");
 }
+
+#else
+void setupOTA() { Serial.println("ArduinoOTA disabled to fit the OTA budget"); }
+#endif
 
 void checkHttpOTA() {
   if (WiFi.status() != WL_CONNECTED) return;
@@ -846,7 +863,9 @@ void reconnect() {
 }
 
 void loop() {
+#if ENABLE_ARDUINO_OTA
   ArduinoOTA.handle();
+#endif
   webServer.handleClient();
 
   if (!mqttClient.connected()) {
@@ -872,7 +891,16 @@ void loop() {
       mqttClient.publish(topic, msg, true);
       Serial.printf("MQTT Sent: %s → %s\n", msg, topic);
     } else {
-      Serial.println("Sensor read error!");
+      // Say so out loud rather than going quiet. A node whose probe has failed
+      // used to publish nothing at all, which on the dashboard is
+      // indistinguishable from a node that lost power — OPD-02 sat like that
+      // for weeks. Reporting the fault keeps the node visibly alive and tells
+      // the technician to bring a probe, not to go hunting for a dead board.
+      char msg[128];
+      snprintf(msg, sizeof(msg), "{\"err\":\"sensor\",\"ip\":\"%s\",\"rssi\":%d,\"fw\":\"%s\"}",
+               WiFi.localIP().toString().c_str(), WiFi.RSSI(), FW_VERSION);
+      mqttClient.publish(topic, msg, true);
+      Serial.println("Sensor read error! (reported as err=sensor)");
     }
   }
 
