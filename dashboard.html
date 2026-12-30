@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Med Frigde — Demo</title>
+  <title>Med Frigde — Live (ดูอย่างเดียว)</title>
   <script>/*!
  * Chart.js v4.6.3
  * https://www.chartjs.org
@@ -60,9 +60,10 @@
     .h-80 { height: 20rem; }
     .gap-1 { gap: .25rem; } .flex-wrap { flex-wrap: wrap; }
   </style>
+<style>#user-box,#btn-device-settings{display:none!important}</style>
 </head>
 <body class="bg-slate-900 text-slate-100 min-h-screen font-sans">
-<div style="background:#78350f;color:#fde68a;font-size:12px;text-align:center;padding:6px 10px">โหมดสาธิต (Demo) — ข้อมูลจำลองทั้งหมด ไม่ได้เชื่อมต่อตู้หรือ server จริง · ระบบจริงใช้งานในเครือข่าย LAN ของโรงพยาบาล</div>
+<div id="mf-live-banner" style="background:#064e3b;color:#a7f3d0;font-size:12px;text-align:center;padding:6px 10px">กำลังโหลดข้อมูล…</div>
   <!-- Top Navigation Menu Bar -->
   <nav class="bg-slate-950/90 border-b border-slate-800 sticky top-0 z-50 backdrop-blur">
     <div class="max-w-7xl mx-auto px-4 sm:px-6 flex flex-wrap justify-between items-center py-3 gap-3">
@@ -788,297 +789,84 @@
       </div>
     </form>
   </div>
-  <script>// Med Frigde — โหมดสาธิต (static) สำหรับเปิดหน้าแดชบอร์ดโดยไม่มี backend เช่น GitHub Pages
-// แทนที่ fetch('api/...') และ EventSource ด้วยข้อมูลจำลองที่สร้างในเบราว์เซอร์ — app.js ใช้ได้โดยไม่ต้องแก้
-// สร้างเป็นไฟล์เดียวด้วย tools/build-static.py -> docs/index.html
+  <script>window.MF_SNAPSHOT_URL = "https://raw.githubusercontent.com/suthinansskh/Temp-server-MQTTv3.1/snapshot/data.json";
+// Med Frigde — หน้า live แบบดูอย่างเดียว (viewer) สำหรับ GitHub Pages
+// อ่าน snapshot (data.json) ที่ server ส่งขึ้น GitHub ทุก N นาที แล้วตอบ fetch('api/...') / EventSource ให้ app.js
+// ผู้ชมเป็น "ไม่ล็อกอิน" เสมอ -> เห็นแค่แดชบอร์ด + popup กราฟ 24 ชม. ไม่มี IP/WiFi ไม่มีการสั่งงาน
+// สร้างด้วย: python tools/build-static.py --live  (URL ของ snapshot ใส่ไว้ใน window.MF_SNAPSHOT_URL)
 (() => {
   'use strict';
-  const MIN = 60e3, H = 60 * MIN, DAY = 24 * H;
-  const STEP = 2 * MIN;              // ความถี่ข้อมูลย้อนหลัง
-  const SPAN = 8 * DAY;              // ข้อมูลย้อนหลังที่สร้าง
-  const GAP = 3 * MIN;               // ขาดข้อมูลเกินนี้ = ออฟไลน์ (เหมือน server)
-  const LIVE_MS = 5000;              // ค่าสดทุก 5 วินาที
-  const T0 = Date.now();
+  const SNAP_URL = window.MF_SNAPSHOT_URL;
+  const POLL_MS = 60_000;
+  const STALE_MS = 20 * 60_000;   // snapshot เก่ากว่านี้ = แจ้งว่าข้อมูลไม่อัปเดต
+  const realFetch = window.fetch.bind(window);
+  let snap = { generated_at: null, interval_min: 5, devices: [] };
+  let loaded = null;
 
-  let seed = 20261230;
-  const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
-  const r2 = (v) => Math.round(v * 100) / 100;
-
-  const DEMO_USER = { id: 1, username: 'demo', display_name: 'ผู้ใช้สาธิต', role: 'user', must_change_password: false };
-  let loggedIn = true;
-
-  const FLEET = [
-    { id: 'opd-01', name: 'ตู้ยา OPD 1', zone: 'OPD', profile: 'normal', ip: '10.0.10.21' },
-    { id: 'opd-02', name: 'ตู้ยา OPD 2', zone: 'OPD', profile: 'cold', ip: '10.0.10.22' },
-    { id: 'ipd-01', name: 'ตู้วัคซีน IPD', zone: 'IPD', profile: 'normal', ip: '10.0.10.31' },
-    { id: 'er-01', name: 'ตู้ยา ER', zone: 'ER', profile: 'offline', ip: '10.0.10.41' },
-    { id: 'store-01', name: 'คลังยาหลัก 1', zone: 'คลังยา', profile: 'warm', ip: '10.0.10.51' },
-    { id: 'store-02', name: 'คลังยาหลัก 2', zone: 'คลังยา', profile: 'sensor', ip: '10.0.10.52' },
-  ];
-
-  // ---------- อุณหภูมิจำลอง: วงจรคอมเพรสเซอร์ ~45 นาที + เหตุการณ์ตามโปรไฟล์ ----------
-  function tempAt(dev, t) {
-    const phase = dev.phase;
-    let v = 5 + 1.6 * Math.sin((2 * Math.PI * (t + phase)) / (45 * MIN)) + (rnd() - 0.5) * 0.3;
-    const hourOfCycle = ((t + phase) % (6 * H)) / H;
-    if (dev.profile === 'cold' && hourOfCycle < 0.25) v = 0.6 + rnd() * 0.8;              // เย็นเกินทุก ~6 ชม.
-    if (dev.profile === 'warm' && ((t + phase) % (11 * H)) < 25 * MIN) v = 8.6 + rnd() * 1.2;  // ร้อนเกิน (เปิดประตูนาน)
-    if (dev.profile === 'sensor' && ((t + phase) % (9 * H)) < 12 * MIN) return null;
-    return r2(v);
-  }
-  const isGap = (dev, t) => dev.profile === 'offline' && ((((t + dev.phase) % (13 * H)) < 2 * H) || t > T0 - 40 * MIN);
-
-  const devices = new Map();
-  for (const f of FLEET) {
-    const d = {
-      ...f, phase: Math.floor(rnd() * 6 * H), active: true, min_temp: 2, max_temp: 8, delay_sec: 300, temp_offset: 0,
-      config_seq: 1, config_acked: 1, created_at: T0 - SPAN - DAY, readings: [], outSince: null,
-      rssi: -45 - Math.floor(rnd() * 30),
-    };
-    for (let t = T0 - SPAN; t <= T0; t += STEP) addReading(d, t);
-    devices.set(d.id, d);
+  async function load() {
+    const sep = SNAP_URL.includes('?') ? '&' : '?';
+    const r = await realFetch(`${SNAP_URL}${sep}t=${Date.now()}`, { cache: 'no-store' });
+    if (!r.ok) throw new Error(`โหลด snapshot ไม่สำเร็จ (HTTP ${r.status})`);
+    snap = await r.json();
+    updateBanner();
   }
 
-  function addReading(d, t) {
-    if (isGap(d, t)) { d.outSince = null; return; }
-    const v = tempAt(d, t);
-    let status;
-    if (!d.active) { status = 'DISABLED'; d.outSince = null; }
-    else if (v === null) status = 'SENSOR_ERROR';
-    else if (v < d.min_temp || v > d.max_temp) {
-      if (d.outSince === null) d.outSince = t;
-      status = t - d.outSince >= d.delay_sec * 1000 ? 'CRITICAL' : 'WARNING';
-    } else { d.outSince = null; status = 'NORMAL'; }
-    d.readings.push({ ts: t, temp_c: v, status });
+  function updateBanner(error) {
+    const el = document.getElementById('mf-live-banner');
+    if (!el) return;
+    const at = snap.generated_at ? new Date(snap.generated_at) : null;
+    const stale = !at || Date.now() - at.getTime() > STALE_MS;
+    el.style.background = error || stale ? '#7f1d1d' : '#064e3b';
+    el.style.color = error || stale ? '#fecaca' : '#a7f3d0';
+    el.textContent = error
+      ? `โหลดข้อมูลไม่สำเร็จ: ${error}`
+      : `ข้อมูลจริง — ดูอย่างเดียว · อัปเดตทุก ${snap.interval_min} นาที · ล่าสุด ${at ? at.toLocaleString('th-TH') : '-'}${stale ? ' (ข้อมูลไม่อัปเดต — ตรวจ server)' : ''}`;
   }
 
   function view(d) {
-    const last = d.readings[d.readings.length - 1];
-    const online = !!last && Date.now() - last.ts < GAP;
-    const reported = { fw: '2.4-demo', name: d.name, zone: d.zone, temp_c: last?.temp_c ?? null, raw_temp: last?.temp_c ?? null,
-      active: d.active, min_temp: d.min_temp, max_temp: d.max_temp, delay_sec: d.delay_sec, offset: d.temp_offset, seq: d.config_seq,
-      uptime: Math.floor((Date.now() - d.created_at) / 1000), board_status: last?.status };
-    if (loggedIn) Object.assign(reported, { ip: d.ip, wifi: 'PHARMACY-IOT', rssi: d.rssi });
+    const at = snap.generated_at ? Date.parse(snap.generated_at) : 0;
+    const stale = Date.now() - at > STALE_MS;
+    const online = d.online && !stale;
     return {
       id: d.id, name: d.name, zone: d.zone, active: d.active, min_temp: d.min_temp, max_temp: d.max_temp,
-      delay_sec: d.delay_sec, temp_offset: d.temp_offset, config_seq: d.config_seq, config_acked: d.config_acked,
-      in_sync: d.config_acked >= d.config_seq, status: online ? last.status : 'OFFLINE', last_status: last?.status ?? null,
-      online, last_seen: last ? new Date(last.ts).toISOString() : null,
-      temp_c: last?.temp_c ?? null, raw_temp: last?.temp_c ?? null,
-      out_since: d.outSince ? new Date(d.outSince).toISOString() : null, open_excursions: [], reported,
+      delay_sec: null, temp_offset: 0, config_seq: 0, config_acked: 0, in_sync: true,
+      status: online ? d.status : 'OFFLINE', last_status: d.status, online, last_seen: d.last_seen,
+      temp_c: d.temp_c, raw_temp: null, out_since: null, open_excursions: d.open_excursions || [], reported: {},
     };
   }
 
-  // ---------- ไทม์ไลน์ / ชั่วโมงทำงาน / เหตุการณ์ (คำนวณแบบเดียวกับ server) ----------
-  const CAT = { NORMAL: 'NORMAL', WARNING: 'WARNING', CRITICAL: 'ALARM', SENSOR_ERROR: 'SENSOR', DISABLED: 'DISABLED' };
-  function segments(d, t0, t1) {
-    const start = Math.max(t0, d.created_at);
-    const segs = [];
-    const push = (a, b, c) => {
-      a = Math.max(a, start); b = Math.min(b, t1);
-      if (b <= a) return;
-      const l = segs[segs.length - 1];
-      if (l && l[2] === c && l[1] >= a - 1000) l[1] = Math.max(l[1], b); else segs.push([a, b, c]);
-    };
-    const list = d.readings.filter((r) => r.ts >= t0 - GAP && r.ts < t1);
-    let cur = start;
-    list.forEach((r, i) => {
-      const end = Math.min(i + 1 < list.length ? list[i + 1].ts : t1, r.ts + GAP);
-      if (r.ts > cur) push(cur, r.ts, 'OFFLINE');
-      push(r.ts, end, CAT[r.status] || 'WARNING');
-      cur = Math.max(cur, end);
-    });
-    if (cur < t1) push(cur, t1, 'OFFLINE');
-    return segs;
-  }
-  const totals = (segs) => {
-    const t = {};
-    for (const [a, b, c] of segs) t[c] = (t[c] || 0) + (b - a) / H;
-    return t;
-  };
-  const h1 = (v) => Math.round((v || 0) * 10) / 10;
-
-  const notes = new Map();   // excursion id -> {note, ack_by, ack_at}
-  function excursions(t0, t1, deviceId) {
-    const out = [];
-    for (const d of devices.values()) {
-      if (deviceId && d.id !== deviceId) continue;
-      const segs = segments(d, t0 - DAY, Math.min(t1, Date.now()));
-      let n = 0;
-      for (let i = 0; i < segs.length; i++) {
-        const [a, b, c] = segs[i];
-        let kind = null;
-        if (c === 'ALARM' || c === 'WARNING') {
-          const rs = d.readings.filter((r) => r.ts >= a && r.ts < b && r.temp_c !== null);
-          if (b - a < d.delay_sec * 1000 && c === 'WARNING') continue;
-          const hot = rs.some((r) => r.temp_c > d.max_temp);
-          kind = hot ? 'HIGH' : 'LOW';
-        } else if (c === 'SENSOR') kind = 'SENSOR';
-        else if (c === 'OFFLINE' && b - a >= 10 * MIN) kind = 'OFFLINE';
-        if (!kind || b < t0 || a >= t1) continue;
-        // รวมช่วงเตือนที่ติดกัน (WARNING -> ALARM) เป็นเหตุการณ์เดียว
-        let end = b;
-        while ((kind === 'HIGH' || kind === 'LOW') && segs[i + 1] && ['WARNING', 'ALARM'].includes(segs[i + 1][2])) { end = segs[++i][1]; }
-        const rs = d.readings.filter((r) => r.ts >= a && r.ts < end && r.temp_c !== null).map((r) => r.temp_c);
-        const id = `${d.id}-${a}`;
-        const open = end >= Date.now() - GAP;
-        const nt = notes.get(id) || {};
-        out.push({ id, device_id: d.id, kind, started_at: new Date(a).toISOString(), ended_at: open ? null : new Date(end).toISOString(),
-          t_min: rs.length ? Math.min(...rs) : null, t_max: rs.length ? Math.max(...rs) : null,
-          ack_by: nt.ack_by || null, ack_at: nt.ack_at || null, note: nt.note || null, end_status: open ? null : 'NORMAL',
-          name: d.name, zone: d.zone, minutes: Math.round((end - a) / MIN) });
-        n++;
-      }
-    }
-    return out.sort((x, y) => (x.started_at < y.started_at ? 1 : -1));
-  }
-
-  function operation(hours) {
-    const t1 = Date.now(), t0 = t1 - hours * H;
-    return [...devices.values()].map((d) => {
-      const t = totals(segments(d, t0, t1));
-      return { id: d.id, window_h: hours, normal_h: h1(t.NORMAL), alert_h: h1((t.WARNING || 0) + (t.ALARM || 0) + (t.SENSOR || 0)),
-        disabled_h: h1(t.DISABLED), offline_h: h1(t.OFFLINE) };
-    });
-  }
-
-  function operationDaily(hours, deviceId) {
-    const t1 = Date.now(), t0 = t1 - hours * H;
-    const days = [];
-    const d0 = new Date(t0); d0.setHours(0, 0, 0, 0);
-    for (let s = d0.getTime(); s < t1; s += DAY) days.push([s, s + DAY]);
-    const list = [...devices.values()].filter((d) => !deviceId || d.id === deviceId);
-    return days.map(([a, b]) => {
-      const lo = Math.max(a, t0), hi = Math.min(b, t1);
-      const per = list.map((d) => totals(segments(d, lo, hi)));
-      const avg = (k) => per.reduce((x, t) => x + (t[k] || 0), 0) / (per.length || 1);
-      const dt = new Date(a);
-      return { day: `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`,
-        devices: per.length, window_h: h1((hi - lo) / H), normal_h: h1(avg('NORMAL')),
-        alert_h: h1(avg('WARNING') + avg('ALARM') + avg('SENSOR')), disabled_h: h1(avg('DISABLED')), offline_h: h1(avg('OFFLINE')) };
-    });
-  }
-
-  function monthly(month) {
-    const [y, m] = month.split('-').map(Number);
-    const a = new Date(y, m - 1, 1).getTime(), b = Math.min(new Date(y, m, 1).getTime(), Date.now());
-    return [...devices.values()].map((d) => {
-      const rs = d.readings.filter((r) => r.ts >= a && r.ts < b && r.temp_c !== null).map((r) => r.temp_c);
-      if (!rs.length || b <= a) return { id: d.id, name: d.name, zone: d.zone, min_temp: d.min_temp, max_temp: d.max_temp,
-        t_min: null, t_max: null, t_avg: null, mkt: null, excursions: 0, uptime_pct: 0, result: 'NO_DATA' };
-      const mkt = 10000 / -Math.log(rs.reduce((s, v) => s + Math.exp(-10000 / (v + 273.15)), 0) / rs.length) - 273.15;
-      const segs = segments(d, Math.max(a, d.created_at), b);
-      const t = totals(segs);
-      const all = Object.values(t).reduce((x, y) => x + y, 0);
-      const exc = excursions(a, b, d.id).filter((e) => e.kind === 'HIGH' || e.kind === 'LOW').length;
-      const t_min = Math.min(...rs), t_max = Math.max(...rs);
-      return { id: d.id, name: d.name, zone: d.zone, min_temp: d.min_temp, max_temp: d.max_temp, t_min, t_max,
-        t_avg: r2(rs.reduce((s, v) => s + v, 0) / rs.length), mkt: r2(mkt), excursions: exc,
-        uptime_pct: all ? Math.round(((all - (t.OFFLINE || 0)) / all) * 1000) / 10 : 0,
-        result: exc === 0 && t_min >= d.min_temp && t_max <= d.max_temp ? 'PASS' : 'REVIEW' };
-    });
-  }
-
-  function applyConfig(d, c) {
-    for (const k of ['name', 'zone', 'active', 'min_temp', 'max_temp', 'delay_sec']) if (c[k] !== undefined) d[k] = c[k];
-    if (c.offset !== undefined) d.temp_offset = c.offset;
-    d.config_seq++;
-    setTimeout(() => { d.config_acked = d.config_seq; emit('device', view(d)); }, 1200);   // บอร์ดจำลองยืนยันค่า
-    emit('device', view(d));
-  }
-
-  // ---------- เส้นทาง API จำลอง ----------
   const ok = (body) => ({ status: 200, body });
   const err = (status, error) => ({ status, body: { error } });
-  function route(method, path, query, body) {
-    const need = () => (loggedIn ? null : err(401, 'กรุณาเข้าสู่ระบบ'));
-    const hours = [24, 72, 168].includes(Number(query.get('hours'))) ? Number(query.get('hours')) : 24;
-    const dev = query.get('device') || null;
+  async function route(method, path, query) {
+    if (!loaded) loaded = load().catch((e) => { updateBanner(e.message); });
+    await loaded;
     let m;
-    if (path === 'me') return ok({ user: loggedIn ? DEMO_USER : null });
-    if (path === 'login' && method === 'POST') { loggedIn = true; return ok({ user: DEMO_USER }); }
-    if (path === 'logout') { loggedIn = false; return ok({ ok: true }); }
-    if (path === 'me/password') return ok({ ok: true });
-    if (path === 'health') {
-      const v = [...devices.values()].map(view);
-      return ok({ ok: true, db: true, mqtt: true, devices: v.length, online: v.filter((x) => x.online).length, sse_clients: 1, uptime_sec: Math.round((Date.now() - T0) / 1000) });
-    }
-    if (path === 'devices' && method === 'GET') return ok({ server_time: new Date().toISOString(), devices: [...devices.values()].map(view) });
-    if (path === 'devices/config' && method === 'PUT') {
-      if (need()) return need();
-      const ids = body.ids === 'all' ? [...devices.keys()] : body.ids || [];
-      ids.forEach((id) => devices.has(id) && applyConfig(devices.get(id), body.config || {}));
-      return ok({ ok: true, count: ids.length });
-    }
+    if (path === 'me') return ok({ user: null });
+    if (path === 'devices') return ok({ server_time: snap.generated_at, devices: snap.devices.map(view) });
     if ((m = path.match(/^devices\/([^/]+)\/history$/))) {
-      const d = devices.get(decodeURIComponent(m[1]));
+      const d = snap.devices.find((x) => x.id === decodeURIComponent(m[1]));
       if (!d) return err(404, 'ไม่พบตู้');
-      const to = query.get('to') ? Date.parse(query.get('to')) : Date.now();
-      const from = query.get('from') ? Date.parse(query.get('from')) : to - DAY;
-      return ok({ device_id: d.id, resolution: 'raw', from: new Date(from), to: new Date(to), min_temp: d.min_temp, max_temp: d.max_temp,
-        points: d.readings.filter((r) => r.ts >= from && r.ts < to).map((r) => ({ ts: new Date(r.ts).toISOString(), temp_c: r.temp_c, status: r.status })) });
+      return ok({ device_id: d.id, resolution: 'raw', min_temp: d.min_temp, max_temp: d.max_temp,
+        points: d.points.map(([t, v]) => ({ ts: new Date(t).toISOString(), temp_c: v })) });
     }
-    if ((m = path.match(/^devices\/([^/]+)\/config$/)) && method === 'PUT') {
-      if (need()) return need();
-      const d = devices.get(decodeURIComponent(m[1]));
-      if (!d) return err(404, 'ไม่พบตู้');
-      applyConfig(d, body);
-      return ok({ ok: true, devices: [view(d)] });
+    if (path === 'health') {
+      const v = snap.devices.map(view);
+      return ok({ ok: true, db: true, mqtt: true, devices: v.length, online: v.filter((x) => x.online).length });
     }
-    if ((m = path.match(/^devices\/([^/]+)$/))) {
-      const d = devices.get(decodeURIComponent(m[1]));
-      if (method === 'DELETE') return err(403, 'เฉพาะผู้ดูแลระบบ (โหมดสาธิตลบตู้ไม่ได้)');
-      return d ? ok(view(d)) : err(404, 'ไม่พบตู้');
-    }
-    if (path === 'excursions') {
-      if (need()) return need();
-      const to = query.get('to') ? Date.parse(query.get('to')) : Date.now();
-      const from = query.get('from') ? Date.parse(query.get('from')) : to - 30 * DAY;
-      let list = excursions(from, to, dev);
-      if (query.get('open') === '1') list = list.filter((e) => !e.ended_at);
-      return ok({ excursions: list });
-    }
-    if ((m = path.match(/^excursions\/(.+)$/)) && method === 'PATCH') {
-      if (need()) return need();
-      const nt = { note: String(body.note || '').slice(0, 500), ack_by: DEMO_USER.username, ack_at: new Date().toISOString() };
-      notes.set(decodeURIComponent(m[1]), nt);
-      return ok({ ok: true, excursion: { id: m[1], ...nt } });
-    }
-    if (path === 'reports/operation') return need() || ok({ hours, devices: operation(hours) });
-    if (path === 'reports/operation-daily') return need() || ok({ hours, device: dev, days: operationDaily(hours, dev) });
-    if (path === 'reports/operation-timeline') {
-      if (need()) return need();
-      const t1 = Date.now(), t0 = t1 - hours * H;
-      return ok({ hours, device: dev, t0, t1, devices: [...devices.values()].filter((d) => !dev || d.id === dev).map((d) => {
-        const segs = segments(d, t0, t1);
-        const t = totals(segs);
-        Object.keys(t).forEach((k) => { t[k] = r2(t[k]); });
-        return { id: d.id, name: d.name, segments: segs, totals: t };
-      }) });
-    }
-    if (path === 'reports/monthly') return need() || ok({ month: query.get('month'), devices: monthly(query.get('month') || '') });
-    if (path === 'commands') return need() || ok({ commands: [] });
-    if (/^(users|audit|notifications|admin\/)/.test(path)) return err(403, 'เฉพาะผู้ดูแลระบบ (ไม่มีในโหมดสาธิต)');
-    return err(404, 'ไม่มีในโหมดสาธิต');
+    if (path === 'login') return err(403, 'หน้านี้ดูอย่างเดียว — เข้าระบบจริงได้ในเครือข่ายโรงพยาบาล');
+    return err(401, 'หน้านี้ดูอย่างเดียว');
   }
 
-  const realFetch = window.fetch.bind(window);
   window.fetch = async (input, opts = {}) => {
     const url = typeof input === 'string' ? input : input.url;
     if (!url.startsWith('api/')) return realFetch(input, opts);
-    const u = new URL(url, 'http://demo/');
-    let body = {};
-    try { body = opts.body ? JSON.parse(opts.body) : {}; } catch { /* ไม่ใช่ JSON */ }
-    const r = route((opts.method || 'GET').toUpperCase(), u.pathname.replace(/^\/api\//, ''), u.searchParams, body);
-    await new Promise((res) => setTimeout(res, 60));
+    const u = new URL(url, 'http://live/');
+    const r = await route((opts.method || 'GET').toUpperCase(), u.pathname.replace(/^\/api\//, ''), u.searchParams);
     return new Response(JSON.stringify(r.body), { status: r.status, headers: { 'Content-Type': 'application/json' } });
   };
 
-  // ---------- ค่าสด (แทน Server-Sent Events) ----------
+  // ค่าสด: โหลด snapshot ใหม่ทุกนาที แล้วส่งเป็น event 'device' ให้ app.js
   const streams = new Set();
-  function emit(type, data) {
-    for (const s of streams) (s.listeners[type] || []).forEach((fn) => fn({ data: JSON.stringify(data) }));
-  }
   window.EventSource = class {
     constructor() {
       this.listeners = {};
@@ -1088,15 +876,11 @@
     addEventListener(type, fn) { (this.listeners[type] ||= []).push(fn); }
     close() { streams.delete(this); }
   };
-  setInterval(() => {
-    const now = Date.now();
-    for (const d of devices.values()) {
-      const before = d.readings.length;
-      addReading(d, now);
-      if (d.readings.length > before) emit('device', view(d));
-      while (d.readings.length && d.readings[0].ts < now - SPAN) d.readings.shift();
-    }
-  }, LIVE_MS);
+  setInterval(async () => {
+    try { await load(); } catch (e) { updateBanner(e.message); return; }
+    for (const s of streams) for (const d of snap.devices) (s.listeners.device || []).forEach((fn) => fn({ data: JSON.stringify(view(d)) }));
+  }, POLL_MS);
+  setInterval(() => updateBanner(), 30_000);   // เปลี่ยนเป็นสีแดงเองถ้า snapshot ค้าง
 })();
 </script>
   <script>// Med Frigde dashboard — ข้อมูลจริงจาก backend (REST + Server-Sent Events) ไม่ต่อ MQTT จากเบราว์เซอร์
